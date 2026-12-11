@@ -1,5 +1,12 @@
 # Change Log
 
+## [2.4.2](https://github.com/networknt/light-rest-4j/tree/2.4.2) (2026-12-11)
+
+**Commits:**
+
+- upgrade to version 2.4.2 before release in patch branch ([f0e87d3](https://github.com/networknt/light-rest-4j/commit/f0e87d3a78a8cc7bb229f458bccfa8ff3feff6d9)) (by Steve Hu)
+- upgrade jackson to 2.22.4 from 2.22.3 ([92fe826](https://github.com/networknt/light-rest-4j/commit/92fe8261a64dceb4e663d119d84c618816cea765)) (by Steve Hu)
+
 ## [2.4.1](https://github.com/networknt/light-rest-4j/tree/2.4.1) (2026-10-11)
 
 **Commits:**
