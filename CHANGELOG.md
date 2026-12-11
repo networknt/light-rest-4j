@@ -4,6 +4,7 @@
 
 **Commits:**
 
+- upgrade central-publishing to 0.12.0 from 0.11.0 ([d94a396](https://github.com/networknt/light-rest-4j/commit/d94a396001b1f0e00bc34991deaccaf7e662b6a5)) (by Steve Hu)
 - upgrade to version 2.4.2 before release in patch branch ([f0e87d3](https://github.com/networknt/light-rest-4j/commit/f0e87d3a78a8cc7bb229f458bccfa8ff3feff6d9)) (by Steve Hu)
 - upgrade jackson to 2.22.4 from 2.22.3 ([92fe826](https://github.com/networknt/light-rest-4j/commit/92fe8261a64dceb4e663d119d84c618816cea765)) (by Steve Hu)
 
