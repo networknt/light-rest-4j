@@ -4,8 +4,12 @@ import com.networknt.config.Config;
 import com.networknt.handler.LightHttpHandler;
 import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.oas.model.Info;
+import com.networknt.utility.Constants;
 import com.networknt.utility.StringUtils;
+import io.undertow.io.Receiver;
 import io.undertow.server.HttpServerExchange;
+import io.undertow.server.RequestTooBigException;
+import io.undertow.util.SameThreadExecutor;
 import io.undertow.util.Headers;
 import io.undertow.util.HttpString;
 import io.undertow.util.Methods;
@@ -18,11 +22,13 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Exposes the endpoints of an OpenAPI specification as MCP tools, over the Streamable HTTP transport. A tools/call
@@ -54,7 +60,8 @@ public class OpenApiMcpHandler implements LightHttpHandler {
     // server/discover and tools/list are the same for every caller, so anyone may cache them for 5 minutes.
     private static final long TTL_MS = 300_000;
     // Numbers are read as BigDecimal and not normalized, so that the body argument keeps its exact numbers.
-    private static final ObjectMapper MAPPER = JsonMapper.builder()
+    // McpSecurityHandler parses with the same mapper, so that both handlers read the same method from a message.
+    static final ObjectMapper MAPPER = JsonMapper.builder()
             .enable(JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
             .build();
@@ -81,9 +88,7 @@ public class OpenApiMcpHandler implements LightHttpHandler {
     public OpenApiMcpHandler() {
         OpenApiMcpConfig config = OpenApiMcpConfig.load();
         String downstreamHost = StringUtils.stripEnd(config.getDownstreamHost(), "/");
-        Map<String, Object> spec = Config.getInstance().getJsonMapConfigNoCache(SPEC_NAME);
-        // Parsed the same way OpenApiHandler parses it.
-        OpenApiHelper helper = new OpenApiHelper(Config.getInstance().getMapper().writeValueAsString(spec));
+        OpenApiHelper helper = loadSpec();
         for (McpTool tool : McpToolFactory.create(helper, config.getEndpoints())) tools.put(tool.name(), tool);
         caller = new McpToolCaller(downstreamHost, config.getMaxResponseBodySize(), MAPPER);
 
@@ -94,35 +99,113 @@ public class OpenApiMcpHandler implements LightHttpHandler {
     }
 
     /**
+     * Loads and parses the openapi.yaml spec, the same way OpenApiHandler parses it.
+     *
+     * @return the parsed spec
+     */
+    static OpenApiHelper loadSpec() {
+        Map<String, Object> spec = Config.getInstance().getJsonMapConfigNoCache(SPEC_NAME);
+        return new OpenApiHelper(Config.getInstance().getMapper().writeValueAsString(spec));
+    }
+
+    /**
      * Answers an MCP request with a single JSON-RPC response, or with 202 Accepted and no body for a notification.
      * Any method other than POST, e.g. the legacy GET stream or session DELETE, is answered with 405 Method Not
-     * Allowed. A POST is dispatched to a worker thread first, because a tools/call blocks on the backend call.
+     * Allowed. The body of a POST is read without blocking, on whichever thread the request is on, and a tools/call
+     * holds no thread while the backend answers: its reply is sent when the backend call completes.
      *
      * @param exchange the MCP request
-     * @throws Exception if the request body cannot be read or the response cannot be sent
      */
     @Override
-    public void handleRequest(HttpServerExchange exchange) throws Exception {
+    public void handleRequest(HttpServerExchange exchange) {
         if (!Methods.POST.equals(exchange.getRequestMethod())) {
             exchange.getResponseHeaders().put(Headers.ALLOW, Methods.POST_STRING);
             exchange.setStatusCode(StatusCodes.METHOD_NOT_ALLOWED);
             exchange.endExchange();
             return;
         }
-        // The backend call blocks, so the request is handled on a worker thread.
-        if (exchange.isInIoThread()) {
-            exchange.dispatch(this);
+        exchange.getRequestReceiver().receiveFullBytes(this::answer, OpenApiMcpHandler::refuseBody);
+    }
+
+    /**
+     * Answers an MCP POST once its body is read. A reply that is ready, i.e. anything but a tools/call, is sent at
+     * once. A tools/call's reply is sent on the exchange's I/O thread when the backend call completes, so that the
+     * response is never written by the backend client's or the deadline's threads.
+     *
+     * @param exchange the MCP request
+     * @param body     the request body
+     */
+    private void answer(HttpServerExchange exchange, byte[] body) {
+        CompletableFuture<Reply> reply = reply(exchange, body);
+        if (reply.isDone()) {
+            send(exchange, reply.join());
             return;
         }
-        exchange.startBlocking();
-        Reply reply = reply(exchange, exchange.getInputStream().readAllBytes());
-        exchange.setStatusCode(reply.status());
-        if (reply.body() == null) {
+        exchange.dispatch(SameThreadExecutor.INSTANCE, () -> reply.whenCompleteAsync((r, e) -> {
+            if (e != null) logger.error("openapi-mcp failed to answer a tools/call", e);
+            send(exchange, r != null ? r : error(500, requestId(body), -32603, "Internal error"));
+        }, exchange.getIoThread()));
+    }
+
+    /**
+     * The JSON-RPC id of a request body that has already been parsed once, for an error reply.
+     *
+     * @param body the request body
+     * @return the id, or null if the body has none
+     */
+    private static JsonNode requestId(byte[] body) {
+        try {
+            return MAPPER.readTree(body).get("id");
+        } catch (JacksonException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Refuses a POST whose body cannot be read: 413 Content Too Large when it is larger than the server's
+     * maxEntitySize, otherwise 400 Bad Request, e.g. for a malformed chunked body.
+     *
+     * @param exchange the MCP request
+     * @param e        the reason the body cannot be read
+     */
+    private static void refuseBody(HttpServerExchange exchange, IOException e) {
+        boolean tooLarge = e instanceof RequestTooBigException || e instanceof Receiver.RequestToLargeException;
+        logger.warn("openapi-mcp cannot read the request body of {}: {}", exchange.getRequestPath(), e.toString());
+        exchange.setPersistent(false);
+        exchange.setStatusCode(tooLarge ? StatusCodes.REQUEST_ENTITY_TOO_LARGE : StatusCodes.BAD_REQUEST);
+        exchange.endExchange();
+    }
+
+    /**
+     * Sends a reply: its status and JSON-RPC response, or no body. A reply that cannot be sent ends the exchange,
+     * so that the client is not left waiting.
+     *
+     * @param exchange the MCP request
+     * @param reply    the reply
+     */
+    private static void send(HttpServerExchange exchange, Reply reply) {
+        try {
+            exchange.setStatusCode(reply.status());
+            if (reply.body() == null) {
+                exchange.endExchange();
+                return;
+            }
+            exchange.getResponseHeaders().put(Headers.CONTENT_TYPE, "application/json");
+            exchange.getResponseSender().send(MAPPER.writeValueAsString(reply.body()));
+        } catch (RuntimeException e) {
+            logger.error("openapi-mcp failed to send its reply", e);
             exchange.endExchange();
-            return;
         }
-        exchange.getResponseHeaders().put(Headers.CONTENT_TYPE, "application/json");
-        exchange.getResponseSender().send(MAPPER.writeValueAsString(reply.body()));
+    }
+
+    /**
+     * A reply that is ready now.
+     *
+     * @param reply the reply
+     * @return the completed future
+     */
+    private static CompletableFuture<Reply> done(Reply reply) {
+        return CompletableFuture.completedFuture(reply);
     }
 
     /**
@@ -133,29 +216,29 @@ public class OpenApiMcpHandler implements LightHttpHandler {
      *
      * @param exchange the MCP request, whose MCP headers are checked
      * @param body     the request body
-     * @return the reply
+     * @return the reply, completed except for a tools/call, whose reply completes with the backend call
      */
-    private Reply reply(HttpServerExchange exchange, byte[] body) {
+    private CompletableFuture<Reply> reply(HttpServerExchange exchange, byte[] body) {
         JsonNode message;
         try {
             message = MAPPER.readTree(body);
         } catch (JacksonException e) {
-            return error(400, null, -32700, "Parse error");
+            return done(error(400, null, -32700, "Parse error"));
         }
         JsonNode id = message.get("id");
         boolean validId = id != null && (id.isString() || id.isIntegralNumber());
         if (!message.isObject() || !"2.0".equals(message.path("jsonrpc").stringValue(null)) || !message.path("method").isString()
                 || id != null && !validId) {
-            return error(400, validId ? id : null, -32600, "Invalid Request");
+            return done(error(400, validId ? id : null, -32600, "Invalid Request"));
         }
-        if (id == null) return new Reply(StatusCodes.ACCEPTED, null);
+        if (id == null) return done(new Reply(StatusCodes.ACCEPTED, null));
 
         String version = Objects.requireNonNullElse(exchange.getRequestHeaders().getFirst(MCP_PROTOCOL_VERSION), NO_HEADER_VERSION);
         if (!SUPPORTED_VERSIONS.contains(version)) {
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("supported", SUPPORTED_VERSIONS);
             data.put("requested", version);
-            return error(400, id, -32022, "Unsupported protocol version", data);
+            return done(error(400, id, -32022, "Unsupported protocol version", data));
         }
         String method = message.get("method").stringValue();
         JsonNode params = message.path("params");
@@ -163,7 +246,7 @@ public class OpenApiMcpHandler implements LightHttpHandler {
             return version.equals(PROTOCOL_VERSION) ? modern(exchange, id, method, params) : legacy(exchange, id, method, params);
         } catch (RuntimeException e) {
             logger.error("openapi-mcp failed to answer {}", method, e);
-            return error(500, id, -32603, "Internal error");
+            return done(error(500, id, -32603, "Internal error"));
         }
     }
 
@@ -178,27 +261,27 @@ public class OpenApiMcpHandler implements LightHttpHandler {
      * @param params   the request params
      * @return the reply
      */
-    private Reply modern(HttpServerExchange exchange, JsonNode id, String method, JsonNode params) {
+    private CompletableFuture<Reply> modern(HttpServerExchange exchange, JsonNode id, String method, JsonNode params) {
         JsonNode meta = params.path("_meta");
         if (!meta.has(PROTOCOL_VERSION_META) || !meta.has(CLIENT_CAPABILITIES_META)) {
-            return error(400, id, -32602, "Invalid params: _meta must include " + PROTOCOL_VERSION_META + " and " + CLIENT_CAPABILITIES_META);
+            return done(error(400, id, -32602, "Invalid params: _meta must include " + PROTOCOL_VERSION_META + " and " + CLIENT_CAPABILITIES_META));
         }
         if (!PROTOCOL_VERSION.equals(meta.path(PROTOCOL_VERSION_META).stringValue(null))) {
-            return error(400, id, -32020, "Header mismatch: MCP-Protocol-Version header does not match " + PROTOCOL_VERSION_META);
+            return done(error(400, id, -32020, "Header mismatch: MCP-Protocol-Version header does not match " + PROTOCOL_VERSION_META));
         }
         if (!method.equals(exchange.getRequestHeaders().getFirst(MCP_METHOD))) {
-            return error(400, id, -32020, "Header mismatch: Mcp-Method header does not match method " + method);
+            return done(error(400, id, -32020, "Header mismatch: Mcp-Method header does not match method " + method));
         }
         return switch (method) {
-            case "server/discover" -> result(id, Map.of("resultType", "complete",
+            case "server/discover" -> done(result(id, Map.of("resultType", "complete",
                     "supportedVersions", SUPPORTED_VERSIONS,
                     "capabilities", Map.of("tools", Map.of()),
                     "_meta", Map.of("io.modelcontextprotocol/serverInfo", serverInfo),
-                    "ttlMs", TTL_MS, "cacheScope", "public"));
-            case "tools/list" -> result(id, Map.of("resultType", "complete", "tools", toolDefinitions(),
-                    "ttlMs", TTL_MS, "cacheScope", "public"));
+                    "ttlMs", TTL_MS, "cacheScope", "public")));
+            case "tools/list" -> done(result(id, Map.of("resultType", "complete", "tools", toolDefinitions(),
+                    "ttlMs", TTL_MS, "cacheScope", "public")));
             case "tools/call" -> callTool(exchange, id, params, true);
-            default -> error(404, id, -32601, "Method not found: " + method);
+            default -> done(error(404, id, -32601, "Method not found: " + method));
         };
     }
 
@@ -214,19 +297,19 @@ public class OpenApiMcpHandler implements LightHttpHandler {
      * @param params   the request params
      * @return the reply
      */
-    private Reply legacy(HttpServerExchange exchange, JsonNode id, String method, JsonNode params) {
+    private CompletableFuture<Reply> legacy(HttpServerExchange exchange, JsonNode id, String method, JsonNode params) {
         return switch (method) {
             case "initialize" -> {
                 // The client's version if it is supported, otherwise the latest legacy version.
                 String requested = params.path("protocolVersion").stringValue(null);
-                yield result(id, Map.of("protocolVersion", LEGACY_VERSIONS.contains(requested) ? requested : LEGACY_VERSIONS.getFirst(),
+                yield done(result(id, Map.of("protocolVersion", LEGACY_VERSIONS.contains(requested) ? requested : LEGACY_VERSIONS.getFirst(),
                         "capabilities", Map.of("tools", Map.of()),
-                        "serverInfo", serverInfo));
+                        "serverInfo", serverInfo)));
             }
-            case "tools/list" -> result(id, Map.of("tools", toolDefinitions()));
+            case "tools/list" -> done(result(id, Map.of("tools", toolDefinitions())));
             case "tools/call" -> callTool(exchange, id, params, false);
-            case "ping" -> result(id, Map.of());
-            default -> error(200, id, -32601, "Method not found: " + method);
+            case "ping" -> done(result(id, Map.of()));
+            default -> done(error(200, id, -32601, "Method not found: " + method));
         };
     }
 
@@ -241,7 +324,7 @@ public class OpenApiMcpHandler implements LightHttpHandler {
      * @param exchange the MCP request
      * @return the audit info
      */
-    private static Map<String, Object> auditInfo(HttpServerExchange exchange) {
+    static Map<String, Object> auditInfo(HttpServerExchange exchange) {
         Map<String, Object> auditInfo = exchange.getAttachment(AttachmentConstants.AUDIT_INFO);
         if (auditInfo == null) {
             auditInfo = new HashMap<>();
@@ -251,33 +334,52 @@ public class OpenApiMcpHandler implements LightHttpHandler {
     }
 
     /**
+     * Adds a called tool to the exchange's audit info: its name (toolName) and its endpoint (endpoint), as the REST
+     * path records the endpoint.
+     *
+     * @param exchange the MCP request
+     * @param tool     the called tool
+     */
+    static void auditTool(HttpServerExchange exchange, McpTool tool) {
+        Map<String, Object> auditInfo = auditInfo(exchange);
+        auditInfo.put(TOOL_NAME_AUDIT_KEY, tool.name());
+        auditInfo.put(Constants.ENDPOINT_STRING, tool.endpoint());
+    }
+
+    /**
      * Answers a tools/call request by calling the backend for the tool. The tool name must be a string, and in
      * 2026-07-28 the Mcp-Name header must match it. The tool must exist, and the arguments, if present, must be an
-     * object. The tool name is added to the exchange's audit info, so that AuditHandler can record it.
+     * object. The tool name and its endpoint are added to the exchange's audit info, so that AuditHandler can record
+     * them as it records the endpoint of a REST call.
      *
      * @param exchange the MCP request, whose headers are forwarded to the backend
      * @param id       the JSON-RPC request id
      * @param params   the request params, with the tool name and arguments
      * @param modern   whether the request is 2026-07-28, whose results have resultType complete
-     * @return the reply, with the tool result or a JSON-RPC error
+     * @return the reply, with the tool result when the backend call completes, or a JSON-RPC error
      */
-    private Reply callTool(HttpServerExchange exchange, JsonNode id, JsonNode params, boolean modern) {
-        if (!params.path("name").isString()) return error(200, id, -32602, "Invalid params: name must be a string");
+    private CompletableFuture<Reply> callTool(HttpServerExchange exchange, JsonNode id, JsonNode params, boolean modern) {
+        if (!params.path("name").isString()) return done(error(200, id, -32602, "Invalid params: name must be a string"));
         String name = params.get("name").stringValue();
         if (modern && !name.equals(exchange.getRequestHeaders().getFirst(MCP_NAME))) {
-            return error(400, id, -32020, "Header mismatch: Mcp-Name header does not match params.name " + name);
+            return done(error(400, id, -32020, "Header mismatch: Mcp-Name header does not match params.name " + name));
         }
         McpTool tool = tools.get(name);
-        if (tool == null) return error(200, id, -32602, "Unknown tool: " + name);
-        auditInfo(exchange).put(TOOL_NAME_AUDIT_KEY, name);
+        if (tool == null) return done(error(200, id, -32602, "Unknown tool: " + name));
+        auditTool(exchange, tool);
         JsonNode arguments = params.path("arguments");
         if (!arguments.isMissingNode() && !arguments.isObject()) {
-            return error(200, id, -32602, "Invalid params: arguments must be an object");
+            return done(error(200, id, -32602, "Invalid params: arguments must be an object"));
         }
-        Map<String, Object> result = new LinkedHashMap<>();
-        if (modern) result.put("resultType", "complete");
-        result.putAll(caller.call(tool, arguments, exchange));
-        return result(id, result);
+        return caller.call(tool, arguments, exchange).thenApply(toolResult -> {
+            Map<String, Object> result = new LinkedHashMap<>();
+            if (modern) result.put("resultType", "complete");
+            result.putAll(toolResult);
+            return result(id, result);
+        }).exceptionally(e -> {
+            logger.error("openapi-mcp failed to answer tools/call {}", name, e);
+            return error(500, id, -32603, "Internal error");
+        });
     }
 
     /**

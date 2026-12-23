@@ -8,6 +8,8 @@ import com.networknt.oas.model.Operation;
 import com.networknt.oas.model.Parameter;
 import com.networknt.oas.model.Path;
 import com.networknt.oas.model.RequestBody;
+import com.networknt.oas.model.SecurityParameter;
+import com.networknt.oas.model.SecurityRequirement;
 import com.networknt.oas.model.impl.MediaTypeImpl;
 import com.networknt.oas.model.impl.OpenApi3Impl;
 import com.networknt.oas.model.impl.ParameterImpl;
@@ -58,6 +60,8 @@ final class McpToolFactory {
     private final String basePath;
     // The component schemas as written, with their $refs, for copying into a tool's $defs.
     private final JsonNode schemas;
+    // The names of the spec's OAuth 2.0 security schemes, whose scopes a tool requires.
+    private final List<String> oauth2Names;
 
     /**
      * Creates a factory for the tools of a spec.
@@ -68,6 +72,7 @@ final class McpToolFactory {
         this.openApi3 = helper.openApi3;
         this.basePath = StringUtils.stripEnd(helper.basePath, "/");
         this.schemas = Overlay.toJson((OpenApi3Impl) openApi3).path("components").path("schemas");
+        this.oauth2Names = helper.oauth2Names == null ? List.of() : helper.oauth2Names;
     }
 
     /**
@@ -110,9 +115,27 @@ final class McpToolFactory {
         McpTool tool = new OpenApiMcpToolBuilder(schemas, endpoint, openapiPath, openapiMethod, operation)
                 .withRequestBody(operation.getRequestBody())
                 .withParameters(parameters(pathItem, operation))
-                .build();
+                .build(scopes(operation));
         pathTemplateCheck(endpoint, openapiPath.substring(basePath.length()), tool.parameters());
         return tool;
+    }
+
+    /**
+     * The scopes an operation requires, found the way light-rest-4j's JwtVerifyHandler finds them for the REST
+     * path: from the first of the operation's security requirements that names an OAuth 2.0 scheme.
+     *
+     * @param operation the operation
+     * @return the scopes, any one of which is enough; empty if the operation requires none
+     */
+    private List<String> scopes(Operation operation) {
+        if (operation.getSecurityRequirements() == null) return List.of();
+        for (SecurityRequirement requirement : operation.getSecurityRequirements()) {
+            for (String oauth2Name : oauth2Names) {
+                SecurityParameter parameter = requirement.getRequirement(oauth2Name);
+                if (parameter != null && parameter.getParameters() != null) return List.copyOf(parameter.getParameters());
+            }
+        }
+        return List.of();
     }
 
     /**
@@ -331,9 +354,10 @@ final class McpToolFactory {
          * Finishes the input schema and builds the tool. The input schema's required list and $defs are left out if
          * they are empty.
          *
+         * @param scopes the scopes the endpoint requires
          * @return the tool
          */
-        McpTool build() {
+        McpTool build(List<String> scopes) {
             ObjectNode inputSchema = JsonNodeFactory.instance.objectNode()
                     .put("type", "object")
                     .set("properties", toolProperties);
@@ -342,7 +366,7 @@ final class McpToolFactory {
             if (!toolDefs.isEmpty())
                 inputSchema.set("$defs", toolDefs);
             toolDefinition.put("inputSchema", inputSchema);
-            return new McpTool(toolName, openapiMethod.toUpperCase(Locale.ROOT), openapiPath, toolParameters, hasBody, toolDefinition);
+            return new McpTool(toolName, openapiMethod.toUpperCase(Locale.ROOT), openapiPath, toolParameters, hasBody, toolDefinition, scopes);
         }
     }
 
