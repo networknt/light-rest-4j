@@ -1,0 +1,55 @@
+{
+  "$schema" : "http://json-schema.org/draft-07/schema#",
+  "type" : "object",
+  "required" : [ "enabled", "resourceMetadataUrl", "methodAuths" ],
+  "properties" : {
+    "enabled" : {
+      "type" : "boolean",
+      "description" : "Indicates if the handler is enabled when it is in the handler chain.",
+      "default" : true
+    },
+    "resourceMetadataUrl" : {
+      "type" : "string",
+      "description" : "URL of this MCP server's OAuth 2.0 Protected Resource Metadata (RFC 9728), sent as resource_metadata in\nthe WWW-Authenticate header of a 401 or 403, as the MCP authorization spec requires. Empty, the default,\nleaves it out."
+    },
+    "methodAuths" : {
+      "type" : "array",
+      "description" : "How requests are authenticated, by JSON-RPC method. Each rule has methods, and either anonymous: true or the\ntoken requirements jwkServiceIds, audiences, issuers and verifyScopes. A method is in at most one rule, and a\nrule for * is required. Empty, the default, needs a token from the key server in client.yml for every request, with each tool's scopes.",
+      "items" : {
+        "type" : "object",
+        "properties" : {
+          "methods" : {
+            "type" : "array",
+            "description" : "The JSON-RPC methods of this rule, e.g. tools/call. * matches every method that no other rule lists,\nand every request without a single JSON-RPC message: a batch, a GET, a DELETE or a body that is not JSON-RPC.",
+            "items" : { "type" : "string" }
+          },
+          "anonymous" : {
+            "type" : "boolean",
+            "description" : "The methods go through without credentials. Not allowed for tools/call or *.",
+            "default" : false
+          },
+          "jwkServiceIds" : {
+            "type" : "array",
+            "description" : "The key servers in client.yml tokenKeyServiceIdAuthServers that may have signed the token. Required when\nclient.yml has multipleAuthServers: true; otherwise the single key server in client.yml is used.",
+            "items" : { "type" : "string" }
+          },
+          "audiences" : {
+            "type" : "array",
+            "description" : "The token's aud claim must contain one of these. Empty means aud is not checked here.",
+            "items" : { "type" : "string" }
+          },
+          "issuers" : {
+            "type" : "array",
+            "description" : "The token's iss claim must be one of these. Empty means iss is not checked here.",
+            "items" : { "type" : "string" }
+          },
+          "verifyScopes" : {
+            "type" : "boolean",
+            "description" : "For tools/call: the token must have one of the scopes that the tool's endpoint requires in the spec.",
+            "default" : true
+          }
+        }
+      }
+    }
+  }
+}

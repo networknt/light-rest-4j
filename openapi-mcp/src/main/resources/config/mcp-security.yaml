@@ -1,0 +1,20 @@
+# Configuration of the mcp-security handler, which authenticates MCP requests by JSON-RPC method.
+# Indicates if the handler is enabled when it is in the handler chain.
+enabled: ${mcp-security.enabled:true}
+# URL of this MCP server's OAuth 2.0 Protected Resource Metadata (RFC 9728), sent as resource_metadata in
+# the WWW-Authenticate header of a 401 or 403, as the MCP authorization spec requires. Empty, the default,
+# leaves it out.
+resourceMetadataUrl: ${mcp-security.resourceMetadataUrl:}
+# How requests are authenticated, by JSON-RPC method. Each rule has methods, and either anonymous: true or the
+# token requirements jwkServiceIds, audiences, issuers and verifyScopes. A method is in at most one rule, and a
+# rule for * is required. YAML list of rules, or a JSON array as a string in values.yml, e.g.
+#   - methods: [initialize, notifications/initialized]
+#     anonymous: true
+#   - methods: [tools/list, server/discover]
+#     jwkServiceIds: [keycloak]
+#     audiences: [petstore-mcp-discovery]
+#   - methods: [tools/call, '*']
+#     jwkServiceIds: [keycloak]
+#     audiences: [petstore-mcp]
+# The default, empty, needs a token from the key server in client.yml for every request, with each tool's scopes.
+methodAuths: ${mcp-security.methodAuths:}

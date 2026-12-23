@@ -36,18 +36,21 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
@@ -239,6 +242,7 @@ class OpenApiMcpHandlerTest {
 
         assertEquals("GET /pets/123?fields=name", lastRequest.target());
         assertEquals("getPet", lastAuditInfo.get("toolName"));
+        assertEquals("/pets/{petId}@get", lastAuditInfo.get("endpoint"));
         Map<String, List<String>> headers = lastRequest.headers();
         assertEquals(List.of("localhost:" + port(backend)), headers.get("Host"));
         assertEquals(List.of("Bearer backend-token"), headers.get("Authorization"));
@@ -344,6 +348,52 @@ class OpenApiMcpHandlerTest {
                 send("""
                         { "jsonrpc": "2.0", "id": 8, "method": "tools/call",
                           "params": { "name": "getPet", "arguments": { "petId": "slow" } } }"""));
+    }
+
+    // One worker thread: three tool calls whose backend answers after the 1000 ms client.timeout complete together,
+    // because none holds the thread while the backend answers. Holding it, they would complete one after another.
+    @Test
+    void toolCallsDoNotHoldWorkerThreads() throws Exception {
+        Undertow server = Undertow.builder().setWorkerThreads(1).addHttpListener(0, "localhost")
+                .setHandler(new OpenApiMcpHandler()).build();
+        server.start();
+        try {
+            HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port(server) + "/mcp"))
+                    .header("Content-Type", "application/json").header("MCP-Protocol-Version", "2025-06-18")
+                    .POST(HttpRequest.BodyPublishers.ofString("""
+                            { "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                              "params": { "name": "getPet", "arguments": { "petId": "slow" } } }""")).build();
+            long start = System.nanoTime();
+            List<CompletableFuture<HttpResponse<String>>> calls = new ArrayList<>();
+            for (int i = 0; i < 3; i++) calls.add(CLIENT.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+            for (CompletableFuture<HttpResponse<String>> call : calls) {
+                assertTrue(call.join().body().contains("Backend request failed: timed out"), call.join().body());
+            }
+            long elapsed = Duration.ofNanos(System.nanoTime() - start).toMillis();
+            assertTrue(elapsed < 2500, "three calls took " + elapsed + " ms");
+        } finally {
+            server.stop();
+        }
+    }
+
+    // One worker thread: a client that sends only part of its body does not hold the thread, so another request is
+    // answered at once. Reading the body with a blocking stream, the request would wait for the slow client.
+    @Test
+    void slowRequestBodyDoesNotHoldAWorkerThread() throws Exception {
+        Undertow server = Undertow.builder().setWorkerThreads(1).addHttpListener(0, "localhost")
+                .setHandler(new OpenApiMcpHandler()).build();
+        server.start();
+        try (Socket slow = new Socket("localhost", port(server))) {
+            slow.getOutputStream().write(("POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: 100\r\n\r\n{ \"jsonrpc\": ").getBytes(StandardCharsets.US_ASCII));
+            slow.getOutputStream().flush();
+            HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port(server) + "/mcp"))
+                    .header("Content-Type", "application/json").timeout(Duration.ofSeconds(2))
+                    .POST(HttpRequest.BodyPublishers.ofString("{ \"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"ping\" }")).build();
+            assertEquals(200, CLIENT.send(request, HttpResponse.BodyHandlers.ofString()).statusCode());
+        } finally {
+            server.stop();
+        }
     }
 
     // The JDK 25 HttpClient stops its request timeout once the response headers arrive.
