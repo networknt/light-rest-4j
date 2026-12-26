@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Access-control rules (`req-acc`) in `rule.endpointRules` now match the HTTP method regardless of case. Previously, `AccessControlHandler` ignored a rule with an upper-case method, such as `/v1/pets@POST`. Paths must still match in full, including case. An exact key wins, followed by the first configured key that differs only in method case. The fix is in light-4j, so it needs the light-4j version used by this release. See [light-4j #2948](https://github.com/networknt/light-4j/issues/2948).
+  **Before upgrading**, review access rules whose method isn't in lower case, and keys that differ only in method case. Access decisions can change:
+  - With `defaultDeny: false`, a rule that was ignored can now deny requests that were allowed.
+  - With `defaultDeny: true`, a rule that was ignored can now allow requests that were denied.
 - Follow up on PR #447: publish authoritative OpenAPI routing generations atomically, serve the last good generation after failed reloads with a one-second retry cooldown, and bind metadata, security, and request/response validation to each request's routing generation. Validators recover when constructed before metadata and refresh when the published spec changes.
 - Canonicalize multi-spec routing prefixes once, accept legacy keys such as `v1` as `/v1`, reject duplicate routing aliases (including collisions with the reserved `/adm` mapping), and use locale-independent HTTP methods. Previously nonmatching keys such as `v1` now route `/v1/...`; review existing mappings before upgrading.
 - Preserve root-level `/adm` endpoints in multi-spec mode; use the selected helper's actual base path for normalization.
