@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- JWT, access control and OpenAPI validation now match `skipPathPrefixes` on whole path segments. Blank entries are ignored. **Before upgrading**, add explicit entries for sibling paths that should still be skipped. For example, `/health` covers `/health/live` but excludes `/health-admin`. Requires the light-4j matcher from [#2973](https://github.com/networknt/light-4j/issues/2973). See [#465](https://github.com/networknt/light-rest-4j/issues/465).
+
 - With `skipVerifyScopeWithoutSpec: true`, JWT and SWT handlers now forward requests without a matching OpenAPI operation only once, after applying `passThroughClaims` headers. See [#461](https://github.com/networknt/light-rest-4j/issues/461).
 
 - Access-control rules (`req-acc`) in `rule.endpointRules` now match the HTTP method regardless of case. Previously, `AccessControlHandler` ignored a rule with an upper-case method, such as `/v1/pets@POST`. Paths must still match in full, including case. An exact key wins, followed by the first configured key that differs only in method case. The fix is in light-4j, so it needs the light-4j version used by this release. See [light-4j #2948](https://github.com/networknt/light-4j/issues/2948).
