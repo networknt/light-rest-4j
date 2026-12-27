@@ -30,6 +30,8 @@ import io.undertow.Handlers;
 import io.undertow.server.HttpHandler;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.util.HeaderMap;
+import io.undertow.util.Headers;
+import io.undertow.util.Protocols;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -99,6 +101,12 @@ public class AccessControlHandler implements MiddlewareHandler {
             return;
         }
 
+        HttpMethod method = resolveMethod(exchange);
+        if (method == null || hasUnavailableBody(exchange, method)) {
+            setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, endpoint);
+            return;
+        }
+
         Map<String, Object> payload = new HashMap<>();
         populateRuleEnginePayload(exchange, auditInfo, payload);
         Map<String, Object> result = ruleExecutor.executeRules(endpoint, REQUEST_ACCESS, payload);
@@ -121,10 +129,28 @@ public class AccessControlHandler implements MiddlewareHandler {
         }
     }
 
-    private static String safeLogValue(String value) {
+    private static HttpMethod resolveMethod(HttpServerExchange exchange) {
+        return HttpMethod.resolve(exchange.getRequestMethod().toString().toUpperCase(Locale.ROOT));
+    }
+
+    private static boolean acceptsBody(HttpMethod method) {
+        return method == HttpMethod.POST || method == HttpMethod.PUT || method == HttpMethod.PATCH;
+    }
+
+    private static boolean hasUnavailableBody(HttpServerExchange exchange, HttpMethod method) {
+        if (!acceptsBody(method)) return false;
+        // Missing property paths can satisfy negative conditions. Never pass raw bodies to rules.
+        Object body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
+        if (body != null) return !(body instanceof Map<?, ?> || body instanceof List<?>);
+        // HTTP/2 can carry data without Content-Length or Transfer-Encoding.
+        return exchange.getRequestContentLength() > 0
+                || exchange.getRequestHeaders().contains(Headers.TRANSFER_ENCODING)
+                || (Protocols.HTTP_2_0.equals(exchange.getProtocol()) && !exchange.isRequestComplete());
+    }
+
+    static String safeLogValue(String value) {
         if (value == null) return "<missing>";
-        int query = value.indexOf('?');
-        int end = Math.min(query < 0 ? value.length() : query, 512);
+        int end = Math.min(value.length(), 512);
         return value.substring(0, end).replaceAll("[^!-~]", "_");
     }
 
@@ -137,7 +163,7 @@ public class AccessControlHandler implements MiddlewareHandler {
      */
     protected void populateRuleEnginePayload(HttpServerExchange exchange, Map<String, Object> auditInfo, Map<String, Object> ruleEnginePayload) {
         HeaderMap requestHeaders = exchange.getRequestHeaders();
-        HttpMethod httpMethod = HttpMethod.resolve(exchange.getRequestMethod().toString());
+        HttpMethod httpMethod = resolveMethod(exchange);
         Map<String, Deque<String>> queryParameters = exchange.getQueryParameters();
         Map<String, Deque<String>> pathParameters = exchange.getPathParameters();
 
@@ -161,9 +187,9 @@ public class AccessControlHandler implements MiddlewareHandler {
      * @param ruleEnginePayload - the payload rule engine requires
      */
     protected void addBodyData(HttpServerExchange exchange, HttpMethod httpMethod, Map<String, Object> ruleEnginePayload) {
-        if (httpMethod == HttpMethod.POST || httpMethod == HttpMethod.PUT || httpMethod == HttpMethod.PATCH) {
+        if (acceptsBody(httpMethod)) {
             Object body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
-            if (body != null) {
+            if (body instanceof Map<?, ?> || body instanceof List<?>) {
                 ruleEnginePayload.put("requestBody", body);
             } else if (logger.isTraceEnabled()) {
                 logger.trace("Could not get body from body handler");

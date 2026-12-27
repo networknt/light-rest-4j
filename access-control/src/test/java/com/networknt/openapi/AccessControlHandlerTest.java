@@ -24,7 +24,9 @@ import com.networknt.service.SingletonServiceFactory;
 import com.networknt.utility.Constants;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.server.ServerConnection;
+import io.undertow.util.Headers;
 import io.undertow.util.HttpString;
+import io.undertow.util.Protocols;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -236,19 +238,109 @@ public class AccessControlHandlerTest {
     }
 
     @Test
-    void preservesBodyTypesForAccessRules() {
+    void preservesStructuredBodiesForAccessRules() {
         var handler = new AccessControlHandler();
         for (var method : List.of(HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH)) {
             var request = new HttpServerExchange(createDummyConnection());
             var payload = new HashMap<String, Object>();
             handler.addBodyData(request, method, payload);
             Assertions.assertFalse(payload.containsKey("requestBody"));
-            for (Object body : List.of(Map.of("id", 1), List.of(1), "text", new ByteArrayInputStream(new byte[0]))) {
+            for (Object body : List.of(Map.of("id", 1), List.of(1))) {
                 request.putAttachment(AttachmentConstants.REQUEST_BODY, body);
                 handler.addBodyData(request, method, payload);
                 Assertions.assertSame(body, payload.get("requestBody"));
             }
         }
+    }
+
+    private HttpServerExchange resolvedRequest(String method) {
+        var request = new HttpServerExchange(createDummyConnection());
+        request.setRequestMethod(new HttpString(method)).setRequestPath("/orders");
+        Map<String, Object> audit = new HashMap<>();
+        audit.put(Constants.ENDPOINT_STRING, "orders@" + method);
+        request.putAttachment(AttachmentConstants.AUDIT_INFO, audit);
+        return request;
+    }
+
+    @Test
+    void deniesUnavailableBodiesBeforeBuildingRulePayload() throws Exception {
+        var decisions = new ArrayList<String>();
+        var handler = new AccessControlHandler() {
+            @Override
+            protected void populateRuleEnginePayload(HttpServerExchange exchange, Map<String, Object> audit,
+                                                     Map<String, Object> payload) {
+                Assertions.fail("Unavailable body reached rule payload construction");
+            }
+
+            @Override
+            public void setExchangeStatus(HttpServerExchange exchange, String code, Object... args) {
+                decisions.add(code);
+            }
+        };
+        handler.setNext(exchange -> Assertions.fail("Unexpected allow"));
+        for (String method : List.of("POST", "PUT", "PATCH", "post")) {
+            decisions.clear();
+            var text = resolvedRequest(method);
+            text.putAttachment(AttachmentConstants.REQUEST_BODY, "text");
+            handler.handleRequest(text);
+            var stream = new ByteArrayInputStream(new byte[]{1});
+            var xml = resolvedRequest(method);
+            xml.putAttachment(AttachmentConstants.REQUEST_BODY, stream);
+            handler.handleRequest(xml);
+            Assertions.assertEquals(1, stream.available());
+
+            var fixed = resolvedRequest(method);
+            fixed.getRequestHeaders().put(Headers.CONTENT_LENGTH, "10");
+            handler.handleRequest(fixed);
+            var chunked = resolvedRequest(method);
+            chunked.getRequestHeaders().put(Headers.TRANSFER_ENCODING, "chunked");
+            handler.handleRequest(chunked);
+            var http2 = resolvedRequest(method);
+            http2.setProtocol(Protocols.HTTP_2_0);
+            handler.handleRequest(http2);
+            Assertions.assertEquals(java.util.Collections.nCopies(5, "ERR10067"), decisions);
+        }
+    }
+
+    @Test
+    void normalizesMethodsAndPreservesDefaultAllowForValidRequests() throws Exception {
+        var config = AccessControlConfig.load();
+        boolean previous = config.isDefaultDeny();
+        var decisions = new ArrayList<String>();
+        var handler = new AccessControlHandler() {
+            @Override
+            public void setExchangeStatus(HttpServerExchange exchange, String code, Object... args) {
+                decisions.add(code);
+            }
+        };
+        handler.setNext(exchange -> decisions.add("allowed"));
+        try {
+            config.setDefaultDeny(false);
+            var get = resolvedRequest("get");
+            var payload = new HashMap<String, Object>();
+            handler.populateRuleEnginePayload(get, Map.of(), payload);
+            Assertions.assertEquals("GET", payload.get("method"));
+            handler.handleRequest(get);
+            var empty = resolvedRequest("POST");
+            empty.getRequestHeaders().put(Headers.CONTENT_LENGTH, "0");
+            handler.handleRequest(empty);
+            for (Object body : List.of(Map.of("id", 1), List.of(1))) {
+                var parsed = resolvedRequest("patch");
+                parsed.getRequestHeaders().put(Headers.CONTENT_LENGTH, "10");
+                parsed.putAttachment(AttachmentConstants.REQUEST_BODY, body);
+                handler.handleRequest(parsed);
+            }
+            handler.handleRequest(resolvedRequest("UNKNOWN"));
+            Assertions.assertEquals(List.of("allowed", "allowed", "allowed", "allowed", "ERR10067"), decisions);
+        } finally {
+            config.setDefaultDeny(previous);
+        }
+    }
+
+    @Test
+    void logValuePreservesDecodedQuestionMarkAndFiltersControls() {
+        Assertions.assertEquals("/orders?a_b", AccessControlHandler.safeLogValue("/orders?a\nb"));
+        Assertions.assertEquals(512, AccessControlHandler.safeLogValue("x".repeat(513)).length());
     }
 
     @Test
