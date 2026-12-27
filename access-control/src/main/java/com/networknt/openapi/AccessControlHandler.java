@@ -27,14 +27,22 @@ import com.networknt.rule.RuleConstants;
 import com.networknt.rule.RuleExecutor;
 import com.networknt.service.SingletonServiceFactory;
 import io.undertow.Handlers;
+import io.undertow.server.Connectors;
 import io.undertow.server.HttpHandler;
 import io.undertow.server.HttpServerExchange;
+import io.undertow.server.protocol.http.HttpContinue;
 import io.undertow.util.HeaderMap;
+import io.undertow.util.Headers;
+import io.undertow.util.Protocols;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.xnio.channels.Channels;
 
-
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 /**
  * This is a business middleware handler that should be put after the technical middleware handlers in the request/response chain. It handles
@@ -56,12 +64,21 @@ public class AccessControlHandler implements MiddlewareHandler {
     static final String REQUEST_ACCESS = "req-acc";
     static final String PERMISSION = "permission";
     static final String RULE_ID = "ruleId";
+    private static final int BODY_PROBE_TIMEOUT_SECONDS = 5;
     private volatile HttpHandler next;
     private final RuleExecutor ruleExecutor;
 
     public AccessControlHandler() {
+        this(loadRuleExecutor());
+    }
+
+    private static RuleExecutor loadRuleExecutor() {
         AccessControlConfig.load();
-        ruleExecutor = SingletonServiceFactory.getBean(RuleExecutor.class);
+        return SingletonServiceFactory.getBean(RuleExecutor.class);
+    }
+
+    AccessControlHandler(RuleExecutor executor) {
+        ruleExecutor = executor;
         if (ruleExecutor == null) {
             logger.error("RuleExecutor is not found in the service factory. Please check your configuration.");
             throw new RuntimeException("RuleExecutor is not found in the service factory.");
@@ -99,32 +116,136 @@ public class AccessControlHandler implements MiddlewareHandler {
             return;
         }
 
-        Map<String, Object> payload = new HashMap<>();
+        if (resolveMethod(exchange) == null) {
+            deny(exchange, endpoint, "unsupported method");
+            return;
+        }
+
+        RulePayload payload = new RulePayload();
         populateRuleEnginePayload(exchange, auditInfo, payload);
+        boolean parsed = payload.hasStructuredBody();
         Map<String, Object> result = ruleExecutor.executeRules(endpoint, REQUEST_ACCESS, payload);
-        if (result == null) {
-            if (config.isDefaultDeny()) {
-                logger.error("Access control rule is missing and default deny is true for endpoint {}", endpoint);
-                setExchangeStatus(exchange, ACCESS_CONTROL_MISSING, endpoint);
-            } else {
-                if (logger.isDebugEnabled()) logger.debug("AccessControlHandler.handleRequest ends.");
-                next(exchange);
-            }
+        if (result == null && config.isDefaultDeny()) {
+            logger.error("Access control rule is missing and default deny is true for endpoint {}", endpoint);
+            setExchangeStatus(exchange, ACCESS_CONTROL_MISSING, endpoint);
+        } else if (result != null && !Boolean.TRUE.equals(result.get(RuleConstants.RESULT))) {
+            logger.error(JsonMapper.toJson(result));
+            setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, endpoint);
+        } else if (payload.bodyRead && !parsed) {
+            // A missing property can satisfy a negative condition. Verify absence before forwarding.
+            forwardOnlyIfEmpty(exchange, endpoint);
         } else {
-            boolean res = (Boolean)result.getOrDefault(RuleConstants.RESULT, false);
-            if (res) {
-                this.next(exchange);
-            } else {
-                logger.error(JsonMapper.toJson(result));
-                setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, endpoint);
-            }
+            next(exchange);
         }
     }
 
-    private static String safeLogValue(String value) {
+    private static HttpMethod resolveMethod(HttpServerExchange exchange) {
+        return HttpMethod.resolve(exchange.getRequestMethod().toString().toUpperCase(Locale.ROOT));
+    }
+
+    // yaml-rule resolves property paths with Map.get. Observe the actual parallel evaluations
+    // so a config reload cannot change the assigned rules between inspection and execution.
+    private static final class RulePayload extends HashMap<String, Object> {
+        private volatile boolean bodyRead;
+
+        private void recordRead(Object key) {
+            if ("requestBody".equals(key)) bodyRead = true;
+        }
+
+        @Override
+        public Object get(Object key) {
+            recordRead(key);
+            return super.get(key);
+        }
+
+        @Override
+        public Object getOrDefault(Object key, Object fallback) {
+            recordRead(key);
+            return super.getOrDefault(key, fallback);
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            recordRead(key);
+            return super.containsKey(key);
+        }
+
+        boolean hasStructuredBody() {
+            Object body = super.get("requestBody");
+            return body instanceof Map<?, ?> || body instanceof List<?>;
+        }
+    }
+
+    private void forwardOnlyIfEmpty(HttpServerExchange exchange, String endpoint) throws Exception {
+        Object body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
+        long length = exchange.getRequestContentLength();
+        if (body == null) body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY_STRING);
+        if (length == 0 || (body instanceof String text && text.isEmpty())) {
+            next(exchange);
+        } else if (length > 0 || (body != null && !(body instanceof InputStream))) {
+            deny(exchange, endpoint, body == null ? "missing parsed body" : "raw body");
+        } else if (hasBufferedContent(exchange)) {
+            deny(exchange, endpoint, "unparsed buffered body");
+        } else if (body == null && !exchange.getRequestHeaders().contains(Headers.TRANSFER_ENCODING)
+                && !Protocols.HTTP_2_0.equals(exchange.getProtocol())) {
+            next(exchange);
+        } else if (HttpContinue.requiresContinueResponse(exchange)) {
+            deny(exchange, endpoint, "body pending 100 Continue");
+        } else if (exchange.isInIoThread()) {
+            exchange.dispatch(ex -> forwardOnlyIfEmpty(ex, endpoint));
+        } else {
+            // Unknown length: an HTTP/2 stream can end with an empty DATA frame. Read at most
+            // one byte, and only when the rule needs the body and any data means denial.
+            boolean empty;
+            try {
+                if (body instanceof InputStream stream) {
+                    empty = stream.read() == -1;
+                } else if (exchange.isRequestComplete()) {
+                    empty = true;
+                } else {
+                    var channel = exchange.getRequestChannel();
+                    if (channel == null) {
+                        deny(exchange, endpoint, "request channel unavailable");
+                        return;
+                    }
+                    int read = Channels.readBlocking(channel, ByteBuffer.allocate(1),
+                            BODY_PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    if (read == 0) {
+                        deny(exchange, endpoint, "body read timed out");
+                        return;
+                    }
+                    empty = read == -1;
+                    if (empty) Connectors.resetRequestChannel(exchange);
+                }
+            } catch (IOException e) {
+                deny(exchange, endpoint, "body read failed");
+                return;
+            }
+            if (empty) next(exchange);
+            else deny(exchange, endpoint, body == null ? "missing parsed body" : "raw stream");
+        }
+    }
+
+    private static boolean hasBufferedContent(HttpServerExchange exchange) {
+        var buffers = exchange.getAttachment(AttachmentConstants.BUFFERED_REQUEST_DATA_KEY);
+        if (buffers != null) {
+            for (var buffer : buffers) {
+                if (buffer != null && buffer.isOpen() && buffer.getBuffer().hasRemaining()) return true;
+            }
+        }
+        return false;
+    }
+
+    private void deny(HttpServerExchange exchange, String endpoint, String reason) {
+        logger.warn("Access denied: {} method={} contentType={}", reason,
+                safeLogValue(String.valueOf(exchange.getRequestMethod())),
+                safeLogValue(exchange.getRequestHeaders().getFirst(Headers.CONTENT_TYPE)));
+        setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, endpoint);
+    }
+
+    static String safeLogValue(String value) {
         if (value == null) return "<missing>";
-        int query = value.indexOf('?');
-        int end = Math.min(query < 0 ? value.length() : query, 512);
+        int end = Math.min(value.length(), 512);
         return value.substring(0, end).replaceAll("[^!-~]", "_");
     }
 
@@ -137,7 +258,7 @@ public class AccessControlHandler implements MiddlewareHandler {
      */
     protected void populateRuleEnginePayload(HttpServerExchange exchange, Map<String, Object> auditInfo, Map<String, Object> ruleEnginePayload) {
         HeaderMap requestHeaders = exchange.getRequestHeaders();
-        HttpMethod httpMethod = HttpMethod.resolve(exchange.getRequestMethod().toString());
+        HttpMethod httpMethod = resolveMethod(exchange);
         Map<String, Deque<String>> queryParameters = exchange.getQueryParameters();
         Map<String, Deque<String>> pathParameters = exchange.getPathParameters();
 
@@ -161,14 +282,9 @@ public class AccessControlHandler implements MiddlewareHandler {
      * @param ruleEnginePayload - the payload rule engine requires
      */
     protected void addBodyData(HttpServerExchange exchange, HttpMethod httpMethod, Map<String, Object> ruleEnginePayload) {
-        if (httpMethod == HttpMethod.POST || httpMethod == HttpMethod.PUT || httpMethod == HttpMethod.PATCH) {
-            Object body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
-            if (body != null) {
-                ruleEnginePayload.put("requestBody", body);
-            } else if (logger.isTraceEnabled()) {
-                logger.trace("Could not get body from body handler");
-            }
-
+        Object body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
+        if (body instanceof Map<?, ?> || body instanceof List<?>) {
+            ruleEnginePayload.put("requestBody", body);
         }
     }
 

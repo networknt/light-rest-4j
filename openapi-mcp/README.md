@@ -77,7 +77,7 @@ handler.paths:
       - mcp
 ```
 
-- `/mcp` is not in the spec, so do not put OpenApiHandler or ValidatorHandler in the chain. With JwtVerifyHandler, set `skipVerifyScopeWithoutSpec: true` (or `enableVerifyScope: false`) in `security.yml`.
+- `/mcp` is not in the spec, so do not put OpenApiHandler or ValidatorHandler in the chain. If AccessControlHandler runs on this chain, it denies unresolved endpoints even with `defaultDeny: false`. Only if MCP has separate authorization, add `/mcp` to `access-control.skipPathPrefixes` to bypass access control for this path and its descendants. With JwtVerifyHandler, set `skipVerifyScopeWithoutSpec: true` (or `enableVerifyScope: false`) in `security.yml`.
 - Do not put BodyHandler in the chain. The handler reads the request body itself.
 - The CORS handler rejects requests with an invalid `Origin`, as MCP requires.
 - The headers of the MCP request are forwarded to the backend the way ProxyHandler forwards them, including `Authorization`, so the backend receives the token that reaches openapi-mcp. If the backend needs a different token than the MCP client sends (e.g. one from another issuer or for another audience), put a handler that replaces it, such as TokenExchangeHandler, earlier in the chain.
