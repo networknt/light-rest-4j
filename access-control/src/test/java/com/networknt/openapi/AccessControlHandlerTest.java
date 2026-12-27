@@ -37,13 +37,17 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -382,13 +386,48 @@ public class AccessControlHandlerTest {
         Assertions.assertEquals(1, stream.available());
     }
 
-    @Test
-    void http2WaitsForEndOfStreamWhenLengthIsUnknown() throws Exception {
+    private AccessControlHandler bodyRuleHandler() {
         var rules = Map.of("body", rule("body", "requestBody.type", "isNull"));
         var executor = new MultiThreadRuleExecutor(rules, new RuleEngine(rules, null)) {};
         executor.setEndpointRules(Map.of("orders@post", Map.of("req-acc", List.of("body"))));
         var handler = new AccessControlHandler(executor);
         handler.setNext(exchange -> exchange.getResponseSender().send("allowed"));
+        return handler;
+    }
+
+    @Test
+    void stalledChunkedRequestsTimeOutAndPendingContinueIsDeniedImmediately() throws Exception {
+        var handler = bodyRuleHandler();
+        var server = Undertow.builder().addHttpListener(0, "127.0.0.1")
+                .setIoThreads(1).setWorkerThreads(2)
+                .setHandler(exchange -> {
+                    exchange.putAttachment(AttachmentConstants.AUDIT_INFO,
+                            new HashMap<>(Map.of(Constants.ENDPOINT_STRING, "orders@post")));
+                    handler.handleRequest(exchange);
+                }).build();
+        server.start();
+        try {
+            int port = ((InetSocketAddress) server.getListenerInfo().get(0).getAddress()).getPort();
+            for (boolean expectContinue : new boolean[]{true, false}) {
+                try (var socket = new Socket("127.0.0.1", port)) {
+                    socket.setSoTimeout(expectContinue ? 2500 : 10000);
+                    String headers = "POST /orders HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n"
+                            + (expectContinue ? "Expect: 100-continue\r\n" : "") + "\r\n";
+                    socket.getOutputStream().write(headers.getBytes(StandardCharsets.US_ASCII));
+                    var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+                    String status = reader.readLine();
+                    Assertions.assertNotNull(status);
+                    Assertions.assertTrue(status.startsWith("HTTP/1.1 403"), status);
+                }
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
+    @Test
+    void http2WaitsForEndOfStreamWhenLengthIsUnknown() throws Exception {
+        var handler = bodyRuleHandler();
         var headersReceived = new CountDownLatch(1);
         var server = Undertow.builder().addHttpListener(0, "127.0.0.1")
                 .setServerOption(UndertowOptions.ENABLE_HTTP2, true)

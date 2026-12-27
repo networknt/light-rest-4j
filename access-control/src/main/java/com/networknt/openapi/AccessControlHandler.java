@@ -30,6 +30,7 @@ import io.undertow.Handlers;
 import io.undertow.server.Connectors;
 import io.undertow.server.HttpHandler;
 import io.undertow.server.HttpServerExchange;
+import io.undertow.server.protocol.http.HttpContinue;
 import io.undertow.util.HeaderMap;
 import io.undertow.util.Headers;
 import io.undertow.util.Protocols;
@@ -41,6 +42,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 /**
  * This is a business middleware handler that should be put after the technical middleware handlers in the request/response chain. It handles
@@ -62,6 +64,7 @@ public class AccessControlHandler implements MiddlewareHandler {
     static final String REQUEST_ACCESS = "req-acc";
     static final String PERMISSION = "permission";
     static final String RULE_ID = "ruleId";
+    private static final int BODY_PROBE_TIMEOUT_SECONDS = 5;
     private volatile HttpHandler next;
     private final RuleExecutor ruleExecutor;
 
@@ -186,6 +189,8 @@ public class AccessControlHandler implements MiddlewareHandler {
         } else if (body == null && !exchange.getRequestHeaders().contains(Headers.TRANSFER_ENCODING)
                 && !Protocols.HTTP_2_0.equals(exchange.getProtocol())) {
             next(exchange);
+        } else if (HttpContinue.requiresContinueResponse(exchange)) {
+            deny(exchange, endpoint, "body pending 100 Continue");
         } else if (exchange.isInIoThread()) {
             exchange.dispatch(ex -> forwardOnlyIfEmpty(ex, endpoint));
         } else {
@@ -199,7 +204,17 @@ public class AccessControlHandler implements MiddlewareHandler {
                     empty = true;
                 } else {
                     var channel = exchange.getRequestChannel();
-                    empty = channel != null && Channels.readBlocking(channel, ByteBuffer.allocate(1)) == -1;
+                    if (channel == null) {
+                        deny(exchange, endpoint, "request channel unavailable");
+                        return;
+                    }
+                    int read = Channels.readBlocking(channel, ByteBuffer.allocate(1),
+                            BODY_PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    if (read == 0) {
+                        deny(exchange, endpoint, "body read timed out");
+                        return;
+                    }
+                    empty = read == -1;
                     if (empty) Connectors.resetRequestChannel(exchange);
                 }
             } catch (IOException e) {
