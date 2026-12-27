@@ -16,6 +16,7 @@
 package com.networknt.openapi;
 
 import com.networknt.security.UnifiedSecurityConfig;
+import com.networknt.handler.RequestPathValidator;
 import com.networknt.access.AccessControlConfig;
 import com.networknt.config.JsonMapper;
 import com.networknt.handler.Handler;
@@ -71,6 +72,10 @@ public class AccessControlHandler implements MiddlewareHandler {
     @Override
     @SuppressWarnings("unchecked")
     public void handleRequest(final HttpServerExchange exchange) throws Exception {
+        if (RequestPathValidator.hasDotSegment(exchange)) {
+            setExchangeStatus(exchange, RequestPathValidator.AMBIGUOUS_REQUEST_PATH);
+            return;
+        }
         AccessControlConfig config = AccessControlConfig.load();
         if (logger.isDebugEnabled()) logger.debug("AccessControlHandler.handleRequest starts.");
         String reqPath = exchange.getRequestPath();
@@ -85,16 +90,17 @@ public class AccessControlHandler implements MiddlewareHandler {
 
         Map<String, Object> auditInfo = exchange.getAttachment(AttachmentConstants.AUDIT_INFO);
 
-        // This map is the input for the rule. For different req-acc access control rules, the input might be different.
-        // so we just put as many objects into the map in case the rule needs it for the access control calculation.
-        Map<String, Object> ruleEnginePayload = new HashMap<>();
+        Object value = auditInfo == null ? null : auditInfo.get("endpoint");
+        if (!(value instanceof String endpoint) || endpoint.isBlank()) {
+            logger.error("Access denied: cannot resolve endpoint for {} {}",
+                    safeLogValue(String.valueOf(exchange.getRequestMethod())), safeLogValue(reqPath));
+            setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, "endpoint resolution");
+            return;
+        }
 
-        // get the endpoint to look up and execute the corresponding access control rules via RuleExecutor.
-        String endpoint = (String) auditInfo.get("endpoint");
-        this.populateRuleEnginePayload(exchange, auditInfo, ruleEnginePayload);
-
-        // execute rules using the executor
-        Map<String, Object> result = ruleExecutor.executeRules(endpoint, REQUEST_ACCESS, ruleEnginePayload);
+        Map<String, Object> payload = new HashMap<>();
+        populateRuleEnginePayload(exchange, auditInfo, payload);
+        Map<String, Object> result = ruleExecutor.executeRules(endpoint, REQUEST_ACCESS, payload);
         if (result == null) {
             if (config.isDefaultDeny()) {
                 logger.error("Access control rule is missing and default deny is true for endpoint {}", endpoint);
@@ -112,6 +118,13 @@ public class AccessControlHandler implements MiddlewareHandler {
                 setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, endpoint);
             }
         }
+    }
+
+    private static String safeLogValue(String value) {
+        if (value == null) return "<missing>";
+        int query = value.indexOf('?');
+        int end = Math.min(query < 0 ? value.length() : query, 512);
+        return value.substring(0, end).replaceAll("[^!-~]", "_");
     }
 
     /**
@@ -146,12 +159,11 @@ public class AccessControlHandler implements MiddlewareHandler {
      * @param httpMethod - httpMethod for request
      * @param ruleEnginePayload - the payload rule engine requires
      */
-    @SuppressWarnings("unchecked")
     protected void addBodyData(HttpServerExchange exchange, HttpMethod httpMethod, Map<String, Object> ruleEnginePayload) {
         if (httpMethod == HttpMethod.POST || httpMethod == HttpMethod.PUT || httpMethod == HttpMethod.PATCH) {
-            Map<String, Object> bodyMap = (Map<String, Object>) exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
-            if(bodyMap != null) {
-                ruleEnginePayload.put("requestBody", bodyMap);
+            Object body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
+            if (body != null) {
+                ruleEnginePayload.put("requestBody", body);
             } else if (logger.isTraceEnabled()) {
                 logger.trace("Could not get body from body handler");
             }

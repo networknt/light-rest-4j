@@ -110,12 +110,10 @@ public class ValidatorConfig {
     @ArrayField(
             configFieldName = SKIP_PATH_PREFIXES,
             externalizedKeyName = SKIP_PATH_PREFIXES,
-            description = "Define a list of path prefixes to skip the validation to ease the configuration for the\n" +
-                    "handler.yml so that users can define some endpoints without validation even through it uses\n" +
-                    "the default chain. This is particularly useful in the light-gateway use case as the same\n" +
-                    "instance might be shared with multiple consumers and providers with different validation\n" +
-                    "requirement. The format is a list of strings separated with commas or a JSON list in\n" +
-                    "values.yml definition from config server, or you can use yaml format in this file.",
+            description = """
+                    Skip validation for whole path segments. /health matches /health and /health/live but not /health-admin.
+                    A trailing slash matches descendants only. Blank entries are ignored. Use / for all absolute paths.
+                    Supply a YAML list, JSON array or comma-separated string.""",
             items = String.class
     )
     private List<String> skipPathPrefixes;

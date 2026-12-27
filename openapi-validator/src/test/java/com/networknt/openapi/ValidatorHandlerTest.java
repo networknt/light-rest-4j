@@ -810,4 +810,31 @@ public class ValidatorHandlerTest {
             config.setSkipPathPrefixes(saved);
         }
     }
+
+    @Test
+    void rejectsDotSegmentsBeforeSkipping() throws Exception {
+        var rejected = new java.util.ArrayList<String>();
+        var handler = new ValidatorHandler() {
+            @Override
+            public void setExchangeStatus(io.undertow.server.HttpServerExchange request, String code, Object... args) {
+                rejected.add(code);
+            }
+        };
+        handler.setNext(exchange -> Assertions.fail("Unexpected skip"));
+        var config = ValidatorHandler.config;
+        var saved = config.getSkipPathPrefixes();
+        config.setSkipPathPrefixes(java.util.List.of("/health"));
+        try {
+            for (boolean raw : new boolean[]{false, true}) {
+                var request = new io.undertow.server.HttpServerExchange(null);
+                request.setRequestMethod(io.undertow.util.Methods.GET);
+                request.setRequestPath(raw ? "/health/ok" : "/health/../other");
+                request.setRequestURI(raw ? "/health/%2e%2e/other" : "/health/ok");
+                handler.handleRequest(request);
+            }
+            Assertions.assertEquals(java.util.List.of("ERR10099", "ERR10099"), rejected);
+        } finally {
+            config.setSkipPathPrefixes(saved);
+        }
+    }
 }
