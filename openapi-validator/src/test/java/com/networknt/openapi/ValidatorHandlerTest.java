@@ -758,4 +758,32 @@ public class ValidatorHandlerTest {
                 .filter( s -> s.contains("Response validation error"))
                 .collect(Collectors.toList());
     }
+
+    @Test
+    void partialSkipStillRequiresValidation() throws Exception {
+        var rejected = new java.util.ArrayList<String>();
+        var handler = new ValidatorHandler() {
+            @Override
+            public void setExchangeStatus(io.undertow.server.HttpServerExchange request, String code, Object... args) {
+                Assertions.assertEquals(STATUS_MISSING_OPENAPI_OPERATION, code);
+                rejected.add(request.getRequestPath());
+            }
+        };
+        var config = ValidatorHandler.config;
+        var saved = config.getSkipPathPrefixes();
+        try {
+            config.setSkipPathPrefixes(java.util.List.of("/health"));
+            var calls = new java.util.concurrent.atomic.AtomicInteger();
+            handler.setNext(exchange -> calls.incrementAndGet());
+            for (String path : java.util.List.of("/health", "/health/info", "/health-admin")) {
+                var request = new io.undertow.server.HttpServerExchange(null);
+                request.setRequestPath(path).setRequestURI(path).setRequestMethod(io.undertow.util.Methods.GET);
+                handler.handleRequest(request);
+            }
+            Assertions.assertEquals(2, calls.get());
+            Assertions.assertEquals(java.util.List.of("/health-admin"), rejected);
+        } finally {
+            config.setSkipPathPrefixes(saved);
+        }
+    }
 }
