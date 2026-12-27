@@ -1,6 +1,5 @@
 package com.networknt.openapi;
 
-import com.networknt.handler.Handler;
 import com.networknt.handler.config.HandlerConfig;
 import com.networknt.oas.model.Operation;
 import com.networknt.oas.model.Path;
@@ -11,8 +10,6 @@ import com.networknt.security.SwtVerifier;
 import com.networknt.security.SecurityConfig;
 import com.networknt.utility.Constants;
 import io.undertow.server.HttpServerExchange;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.*;
 
 /**
@@ -23,7 +20,6 @@ import java.util.*;
  * @author Steve Hu
  */
 public class SwtVerifyHandler extends AbstractSwtVerifyHandler {
-    static final Logger logger = LoggerFactory.getLogger(SwtVerifyHandler.class);
     static final String STATUS_INVALID_REQUEST_PATH = "ERR10007";
     static final String STATUS_METHOD_NOT_ALLOWED = "ERR10008";
 
@@ -35,10 +31,7 @@ public class SwtVerifyHandler extends AbstractSwtVerifyHandler {
         OpenApiOperation openApiOperation = (OpenApiOperation) auditInfo.get(Constants.OPENAPI_OPERATION_STRING);
         Operation operation = this.getOperation(exchange, openApiOperation, auditInfo);
         if(operation == null) {
-            if(config.isSkipVerifyScopeWithoutSpec()) {
-                if (logger.isDebugEnabled()) logger.debug("SwtVerifyHandler.handleRequest ends without verifying scope due to spec.");
-                Handler.next(exchange, next);
-            }
+            // The base handler applies verified claims before advancing the chain.
             return null;
         }
         // get scope defined in OpenAPI spec for this endpoint.
