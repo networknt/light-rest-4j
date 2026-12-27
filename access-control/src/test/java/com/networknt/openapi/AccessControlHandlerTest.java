@@ -16,6 +16,9 @@
 
 package com.networknt.openapi;
 
+import com.networknt.access.AccessControlConfig;
+import com.networknt.http.HttpMethod;
+import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.rule.RuleExecutor;
 import com.networknt.service.SingletonServiceFactory;
 import com.networknt.utility.Constants;
@@ -26,7 +29,10 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
 import io.undertow.util.AttachmentKey;
@@ -192,5 +198,83 @@ public class AccessControlHandlerTest {
             // The dummy connection cannot write a response.
         }
         Assertions.assertEquals(403, request.getStatusCode());
+    }
+
+    @Test
+    void unresolvedEndpointsAlwaysDenyAndResolvedEndpointsUseDefaultDecision() throws Exception {
+        var config = AccessControlConfig.load();
+        boolean previous = config.isDefaultDeny();
+        var decisions = new ArrayList<String>();
+        var handler = new AccessControlHandler() {
+            @Override
+            public void setExchangeStatus(HttpServerExchange exchange, String code, Object... args) {
+                decisions.add(code);
+            }
+        };
+        handler.setNext(exchange -> decisions.add("allowed"));
+        try {
+            for (boolean deny : new boolean[]{true, false}) {
+                config.setDefaultDeny(deny);
+                for (String endpoint : new String[]{null, "", "  ", "unknown@get"}) {
+                    decisions.clear();
+                    var request = new HttpServerExchange(createDummyConnection());
+                    request.setRequestMethod(new HttpString("GET")).setRequestPath("/health-admin");
+                    if (endpoint != null) {
+                        Map<String, Object> audit = new HashMap<>();
+                        if (!endpoint.isEmpty()) audit.put(Constants.ENDPOINT_STRING, endpoint);
+                        request.putAttachment(AttachmentConstants.AUDIT_INFO, audit);
+                    }
+                    handler.handleRequest(request);
+                    String expected = "unknown@get".equals(endpoint)
+                            ? (deny ? "ERR10069" : "allowed") : "ERR10067";
+                    Assertions.assertEquals(List.of(expected), decisions);
+                }
+            }
+        } finally {
+            config.setDefaultDeny(previous);
+        }
+    }
+
+    @Test
+    void preservesBodyTypesForAccessRules() {
+        var handler = new AccessControlHandler();
+        for (var method : List.of(HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH)) {
+            var request = new HttpServerExchange(createDummyConnection());
+            var payload = new HashMap<String, Object>();
+            handler.addBodyData(request, method, payload);
+            Assertions.assertFalse(payload.containsKey("requestBody"));
+            for (Object body : List.of(Map.of("id", 1), List.of(1), "text", new ByteArrayInputStream(new byte[0]))) {
+                request.putAttachment(AttachmentConstants.REQUEST_BODY, body);
+                handler.addBodyData(request, method, payload);
+                Assertions.assertSame(body, payload.get("requestBody"));
+            }
+        }
+    }
+
+    @Test
+    void rejectsDotSegmentsBeforeSkipping() throws Exception {
+        var rejected = new java.util.ArrayList<String>();
+        var handler = new AccessControlHandler() {
+            @Override
+            public void setExchangeStatus(io.undertow.server.HttpServerExchange request, String code, Object... args) {
+                rejected.add(code);
+            }
+        };
+        handler.setNext(exchange -> Assertions.fail("Unexpected skip"));
+        var config = com.networknt.access.AccessControlConfig.load();
+        var saved = config.getSkipPathPrefixes();
+        config.setSkipPathPrefixes(java.util.List.of("/health"));
+        try {
+            for (boolean raw : new boolean[]{false, true}) {
+                var request = new io.undertow.server.HttpServerExchange(null);
+                request.setRequestMethod(io.undertow.util.Methods.GET);
+                request.setRequestPath(raw ? "/health/ok" : "/health/../other");
+                request.setRequestURI(raw ? "/health/%2e%2e/other" : "/health/ok");
+                handler.handleRequest(request);
+            }
+            Assertions.assertEquals(java.util.List.of("ERR10099", "ERR10099"), rejected);
+        } finally {
+            config.setSkipPathPrefixes(saved);
+        }
     }
 }

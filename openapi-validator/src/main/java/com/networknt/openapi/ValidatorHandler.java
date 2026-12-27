@@ -17,6 +17,7 @@
 package com.networknt.openapi;
 
 import com.networknt.security.UnifiedSecurityConfig;
+import com.networknt.handler.RequestPathValidator;
 import com.networknt.dump.StoreResponseStreamSinkConduit;
 import com.networknt.handler.Handler;
 import com.networknt.handler.MiddlewareHandler;
@@ -123,6 +124,10 @@ public class ValidatorHandler implements MiddlewareHandler {
 
     @Override
     public void handleRequest(final HttpServerExchange exchange) throws Exception {
+        if (RequestPathValidator.hasDotSegment(exchange)) {
+            setExchangeStatus(exchange, RequestPathValidator.AMBIGUOUS_REQUEST_PATH);
+            return;
+        }
         OpenApiRouting routing = exchange.getAttachment(OpenApiHandler.ROUTING);
         if (routing == null) routing = OpenApiHandler.routingSnapshot();
         Validators selected = validatorsFor(routing);
