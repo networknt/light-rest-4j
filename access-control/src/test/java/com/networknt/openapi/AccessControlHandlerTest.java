@@ -176,4 +176,21 @@ public class AccessControlHandlerTest {
             @Override public org.xnio.ChannelListener.Setter<? extends org.xnio.channels.ConnectedChannel> getCloseSetter() { return null; }
         };
     }
+
+    @Test
+    void partialSkipStillChecksAccess() throws Exception {
+        var handler = new AccessControlHandler();
+        handler.setNext(exchange -> Assertions.fail("partial prefix skipped access control"));
+        var request = new HttpServerExchange(createDummyConnection());
+        request.setRequestMethod(new HttpString("GET")).setRequestPath("/health-admin");
+        Map<String, Object> audit = new HashMap<>();
+        audit.put(Constants.ENDPOINT_STRING, "unknown@get");
+        request.putAttachment(com.networknt.httpstring.AttachmentConstants.AUDIT_INFO, audit);
+        try {
+            handler.handleRequest(request);
+        } catch (IllegalStateException ignored) {
+            // The dummy connection cannot write a response.
+        }
+        Assertions.assertEquals(403, request.getStatusCode());
+    }
 }

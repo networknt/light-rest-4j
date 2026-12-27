@@ -16,6 +16,7 @@
 
 package com.networknt.openapi;
 
+import com.networknt.security.UnifiedSecurityConfig;
 import com.networknt.dump.StoreResponseStreamSinkConduit;
 import com.networknt.handler.Handler;
 import com.networknt.handler.MiddlewareHandler;
@@ -129,7 +130,8 @@ public class ValidatorHandler implements MiddlewareHandler {
         if (logger.isDebugEnabled()) logger.debug("ValidatorHandler.handleRequest starts.");
         String reqPath = exchange.getRequestPath();
         // if request path is in the skipPathPrefixes in the config, call the next handler directly to skip the validation.
-        if (config.getSkipPathPrefixes() != null && config.getSkipPathPrefixes().stream().anyMatch(s -> reqPath.startsWith(s))) {
+        if (config.getSkipPathPrefixes() != null && config.getSkipPathPrefixes().stream()
+                .anyMatch(prefix -> UnifiedSecurityConfig.matchesPathPrefix(reqPath, prefix))) {
             if (logger.isDebugEnabled()) logger.debug("ValidatorHandler.handleRequest ends with skipped path " + reqPath);
             Handler.next(exchange, next);
             return;

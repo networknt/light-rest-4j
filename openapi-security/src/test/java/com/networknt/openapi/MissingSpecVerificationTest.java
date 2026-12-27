@@ -96,4 +96,16 @@ class MissingSpecVerificationTest {
         handler.handleRequest(exchange);
         assertEquals(List.of("verified"), observed);
     }
+
+    @Test
+    void skipRequiresWholeSegments() {
+        var jwt = new JwtVerifyHandler();
+        var simple = new SimpleJwtVerifyHandler();
+        for (String path : List.of("/oauth2", "/oauth2/token", "/oauth2-admin", "/oauth2@other")) {
+            var exchange = new HttpServerExchange(null).setRequestPath(path);
+            boolean skip = path.equals("/oauth2") || path.equals("/oauth2/token");
+            assertEquals(skip, jwt.isSkipAuth(exchange), path);
+            assertEquals(skip, simple.isSkipAuth(exchange), path);
+        }
+    }
 }

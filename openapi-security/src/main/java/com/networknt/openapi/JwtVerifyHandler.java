@@ -56,7 +56,8 @@ public class JwtVerifyHandler extends AbstractJwtVerifyHandler {
     @Override
     public boolean isSkipAuth(HttpServerExchange exchange) {
         String reqPath = exchange.getRequestPath();
-        if (config.getSkipPathPrefixes() != null && config.getSkipPathPrefixes().stream().anyMatch(reqPath::startsWith)) {
+        if (config.getSkipPathPrefixes() != null && config.getSkipPathPrefixes().stream()
+                .anyMatch(prefix -> UnifiedSecurityConfig.matchesPathPrefix(reqPath, prefix))) {
             if(logger.isTraceEnabled()) logger.trace("Skip auth base on skipPathPrefixes for {}", reqPath);
             return true;
         }

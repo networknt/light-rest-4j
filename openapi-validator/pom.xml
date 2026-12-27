@@ -33,6 +33,10 @@
     <dependencies>
         <dependency>
             <groupId>com.networknt</groupId>
+            <artifactId>unified-config</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.networknt</groupId>
             <artifactId>light-rest-test-support</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>
