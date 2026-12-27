@@ -16,7 +16,6 @@
 
 package com.networknt.openapi;
 
-import com.networknt.handler.Handler;
 import com.networknt.handler.config.HandlerConfig;
 import com.networknt.oas.model.Operation;
 import com.networknt.oas.model.Path;
@@ -71,10 +70,7 @@ public class JwtVerifyHandler extends AbstractJwtVerifyHandler {
         OpenApiOperation openApiOperation = (OpenApiOperation) auditInfo.get(Constants.OPENAPI_OPERATION_STRING);
         Operation operation = this.getOperation(exchange, openApiOperation, auditInfo);
         if(operation == null) {
-            if(config.isSkipVerifyScopeWithoutSpec()) {
-                if (logger.isDebugEnabled()) logger.debug("JwtVerifyHandler.handleRequest ends without verifying scope due to spec.");
-                Handler.next(exchange, next);
-            }
+            // The base handler applies verified claims before advancing the chain.
             return null;
         }
         // get scope defined in OpenAPI spec for this endpoint.
