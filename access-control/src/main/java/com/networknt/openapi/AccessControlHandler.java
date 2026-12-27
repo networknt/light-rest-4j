@@ -49,6 +49,7 @@ import java.util.*;
  */
 public class AccessControlHandler implements MiddlewareHandler {
     static final Logger logger = LoggerFactory.getLogger(AccessControlHandler.class);
+    static final String REQUEST_PATH_DENIED = "ERR10098";
     static final String ACCESS_CONTROL_ERROR = "ERR10067";
     static final String ACCESS_CONTROL_MISSING = "ERR10069";
     static final String STARTUP_HOOK_NOT_LOADED = "ERR11019";
@@ -94,7 +95,7 @@ public class AccessControlHandler implements MiddlewareHandler {
         if (!(value instanceof String endpoint) || endpoint.isBlank()) {
             logger.error("Access denied: cannot resolve endpoint for {} {}",
                     safeLogValue(String.valueOf(exchange.getRequestMethod())), safeLogValue(reqPath));
-            setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, "endpoint resolution");
+            setExchangeStatus(exchange, REQUEST_PATH_DENIED);
             return;
         }
 

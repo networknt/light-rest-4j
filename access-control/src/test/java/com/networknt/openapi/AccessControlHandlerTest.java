@@ -226,7 +226,7 @@ public class AccessControlHandlerTest {
                     }
                     handler.handleRequest(request);
                     String expected = "unknown@get".equals(endpoint)
-                            ? (deny ? "ERR10069" : "allowed") : "ERR10067";
+                            ? (deny ? "ERR10069" : "allowed") : "ERR10098";
                     Assertions.assertEquals(List.of(expected), decisions);
                 }
             }
