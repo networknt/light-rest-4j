@@ -19,9 +19,15 @@ package com.networknt.openapi;
 import com.networknt.access.AccessControlConfig;
 import com.networknt.http.HttpMethod;
 import com.networknt.httpstring.AttachmentConstants;
+import com.networknt.rule.MultiThreadRuleExecutor;
+import com.networknt.rule.Rule;
+import com.networknt.rule.RuleCondition;
+import com.networknt.rule.RuleEngine;
 import com.networknt.rule.RuleExecutor;
 import com.networknt.service.SingletonServiceFactory;
 import com.networknt.utility.Constants;
+import io.undertow.Undertow;
+import io.undertow.UndertowOptions;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.server.ServerConnection;
 import io.undertow.util.Headers;
@@ -32,7 +38,15 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.HashMap;
@@ -262,43 +276,156 @@ public class AccessControlHandlerTest {
         return request;
     }
 
-    @Test
-    void deniesUnavailableBodiesBeforeBuildingRulePayload() throws Exception {
-        var decisions = new ArrayList<String>();
-        var handler = new AccessControlHandler() {
-            @Override
-            protected void populateRuleEnginePayload(HttpServerExchange exchange, Map<String, Object> audit,
-                                                     Map<String, Object> payload) {
-                Assertions.fail("Unavailable body reached rule payload construction");
-            }
+    private static Rule rule(String id, String path, String operator) {
+        var condition = new RuleCondition();
+        condition.setConditionId("check");
+        condition.setPropertyPath(path);
+        condition.setOperatorCode(operator);
+        condition.setIndex(1);
+        var rule = new Rule();
+        rule.setRuleId(id);
+        rule.setConditions(List.of(condition));
+        rule.setConditionExpression("check");
+        rule.setActions(List.of());
+        return rule;
+    }
 
+    private void assertDecision(HttpServerExchange request, boolean readsBody, String expected) throws Exception {
+        var rules = Map.of("role", rule("role", "auditInfo.role", "isNotNull"),
+                "body", rule("body", "requestBody.type", "isNull"));
+        var executor = new MultiThreadRuleExecutor(rules, new RuleEngine(rules, null)) {};
+        var audit = request.getAttachment(AttachmentConstants.AUDIT_INFO);
+        audit.put("role", "operator");
+        executor.setEndpointRules(Map.of((String) audit.get(Constants.ENDPOINT_STRING),
+                Map.of("req-acc", readsBody ? List.of("role", "body") : List.of("role"))));
+        var decisions = new ArrayList<String>();
+        var handler = new AccessControlHandler(executor) {
             @Override
             public void setExchangeStatus(HttpServerExchange exchange, String code, Object... args) {
                 decisions.add(code);
             }
         };
-        handler.setNext(exchange -> Assertions.fail("Unexpected allow"));
-        for (String method : List.of("POST", "PUT", "PATCH", "post")) {
-            decisions.clear();
-            var text = resolvedRequest(method);
-            text.putAttachment(AttachmentConstants.REQUEST_BODY, "text");
-            handler.handleRequest(text);
-            var stream = new ByteArrayInputStream(new byte[]{1});
-            var xml = resolvedRequest(method);
-            xml.putAttachment(AttachmentConstants.REQUEST_BODY, stream);
-            handler.handleRequest(xml);
-            Assertions.assertEquals(1, stream.available());
+        handler.setNext(exchange -> decisions.add("allowed"));
+        handler.handleRequest(request);
+        Assertions.assertEquals(List.of(expected), decisions);
+    }
 
-            var fixed = resolvedRequest(method);
-            fixed.getRequestHeaders().put(Headers.CONTENT_LENGTH, "10");
-            handler.handleRequest(fixed);
-            var chunked = resolvedRequest(method);
-            chunked.getRequestHeaders().put(Headers.TRANSFER_ENCODING, "chunked");
-            handler.handleRequest(chunked);
-            var http2 = resolvedRequest(method);
-            http2.setProtocol(Protocols.HTTP_2_0);
-            handler.handleRequest(http2);
-            Assertions.assertEquals(java.util.Collections.nCopies(5, "ERR10067"), decisions);
+    @Test
+    void proxyRequestsRequireParsingOnlyWhenRulesReadTheBody() throws Exception {
+        for (String method : List.of("POST", "PUT", "patch", "DELETE")) {
+            for (String type : List.of("application/json", "application/xml", "application/x-www-form-urlencoded",
+                    "application/merge-patch+json", "text/plain", "")) {
+                var request = resolvedRequest(method);
+                if (!type.isEmpty()) request.getRequestHeaders().put(Headers.CONTENT_TYPE, type);
+                request.getRequestHeaders().put(Headers.CONTENT_LENGTH, "10");
+                assertDecision(request, false, "allowed");
+                assertDecision(request, true, "ERR10067");
+                request.putAttachment(AttachmentConstants.REQUEST_BODY, "text");
+                assertDecision(request, true, "ERR10067");
+                var stream = new ByteArrayInputStream(new byte[]{1});
+                request.putAttachment(AttachmentConstants.REQUEST_BODY, stream);
+                assertDecision(request, false, "allowed");
+                assertDecision(request, true, "ERR10067");
+                Assertions.assertEquals(1, stream.available());
+            }
+        }
+    }
+
+    @Test
+    void bufferedProxyDataIsPreservedWithoutALengthHeader() throws Exception {
+        var request = resolvedRequest("POST");
+        try (var buffer = request.getConnection().getByteBufferPool().allocate()) {
+            buffer.getBuffer().put((byte) 1).flip();
+            request.putAttachment(AttachmentConstants.BUFFERED_REQUEST_DATA_KEY,
+                    new io.undertow.connector.PooledByteBuffer[]{buffer});
+            assertDecision(request, false, "allowed");
+            assertDecision(request, true, "ERR10067");
+            Assertions.assertEquals(1, buffer.getBuffer().remaining());
+        }
+    }
+
+    @Test
+    void deleteRulesSeeParsedFields() throws Exception {
+        var request = resolvedRequest("DELETE");
+        request.putAttachment(AttachmentConstants.REQUEST_BODY, Map.of("type", "wire"));
+        assertDecision(request, true, "ERR10067");
+        request.putAttachment(AttachmentConstants.REQUEST_BODY, Map.of("id", 1));
+        assertDecision(request, true, "allowed");
+    }
+
+    @Test
+    void emptyRequestsCanSatisfyNullConditions() throws Exception {
+        var request = resolvedRequest("POST");
+        request.setProtocol(Protocols.HTTP_2_0);
+        request.getRequestHeaders().put(Headers.CONTENT_LENGTH, "0");
+        assertDecision(request, true, "allowed");
+        request.putAttachment(AttachmentConstants.REQUEST_BODY, new ByteArrayInputStream(new byte[0]));
+        assertDecision(request, true, "allowed");
+        request.getRequestHeaders().remove(Headers.CONTENT_LENGTH);
+        assertDecision(request, true, "allowed");
+        request.putAttachment(AttachmentConstants.REQUEST_BODY, "");
+        assertDecision(request, true, "allowed");
+        request.removeAttachment(AttachmentConstants.REQUEST_BODY);
+        io.undertow.server.Connectors.terminateRequest(request);
+        assertDecision(request, true, "allowed");
+    }
+
+    @Test
+    void unknownLengthStreamsAreProbedOnlyForBodyRules() throws Exception {
+        var request = resolvedRequest("POST");
+        request.getRequestHeaders().put(Headers.TRANSFER_ENCODING, "chunked");
+        var stream = new ByteArrayInputStream(new byte[]{1, 2});
+        request.putAttachment(AttachmentConstants.REQUEST_BODY, stream);
+        assertDecision(request, false, "allowed");
+        Assertions.assertEquals(2, stream.available());
+        assertDecision(request, true, "ERR10067");
+        Assertions.assertEquals(1, stream.available());
+    }
+
+    @Test
+    void http2WaitsForEndOfStreamWhenLengthIsUnknown() throws Exception {
+        var rules = Map.of("body", rule("body", "requestBody.type", "isNull"));
+        var executor = new MultiThreadRuleExecutor(rules, new RuleEngine(rules, null)) {};
+        executor.setEndpointRules(Map.of("orders@post", Map.of("req-acc", List.of("body"))));
+        var handler = new AccessControlHandler(executor);
+        handler.setNext(exchange -> exchange.getResponseSender().send("allowed"));
+        var headersReceived = new CountDownLatch(1);
+        var server = Undertow.builder().addHttpListener(0, "127.0.0.1")
+                .setServerOption(UndertowOptions.ENABLE_HTTP2, true)
+                .setIoThreads(1).setWorkerThreads(2)
+                .setHandler(exchange -> {
+                    if (exchange.getRequestMethod().equalToString("GET")) {
+                        exchange.getResponseSender().send("upgrade");
+                        return;
+                    }
+                    if (exchange.getRequestContentLength() < 0 && !exchange.isRequestComplete()) {
+                        headersReceived.countDown();
+                    }
+                    exchange.putAttachment(AttachmentConstants.AUDIT_INFO, new HashMap<>(Map.of(Constants.ENDPOINT_STRING, "orders@post")));
+                    handler.handleRequest(exchange);
+                }).build();
+        server.start();
+        try (var client = HttpClient.newHttpClient()) {
+            int port = ((InetSocketAddress) server.getListenerInfo().get(0).getAddress()).getPort();
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/orders"))
+                    .timeout(Duration.ofSeconds(8));
+            var response = client.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
+            Assertions.assertEquals(HttpClient.Version.HTTP_2, response.version());
+            var empty = HttpRequest.BodyPublishers.ofInputStream(() -> {
+                try {
+                    if (!headersReceived.await(4, TimeUnit.SECONDS)) throw new AssertionError("Expected open HTTP/2 stream");
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+                return new ByteArrayInputStream(new byte[0]);
+            });
+            response = client.send(request.POST(empty).build(), HttpResponse.BodyHandlers.ofString());
+            Assertions.assertEquals("allowed", response.body());
+            var data = HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(new byte[]{1}));
+            response = client.send(request.POST(data).build(), HttpResponse.BodyHandlers.ofString());
+            Assertions.assertEquals(403, response.statusCode());
+        } finally {
+            server.stop();
         }
     }
 

@@ -47,7 +47,9 @@ public class OpenApiHandlerConfig {
                     "To allow the call to pass through the OpenApiHandler and route to the backend APIs, you can set this\n" +
                     "flag to true. In this mode, the handler will only add the endpoint " +
                     "specification to the auditInfo if it can find it. " +
-                    "Otherwise, it will pass through."
+                    "Otherwise, it will pass through.\n" +
+                    "AccessControlHandler still denies unresolved endpoints (403), even with defaultDeny: false.\n" +
+                    "For routes authorized separately, add only the intended paths to access-control.skipPathPrefixes."
     )
     boolean ignoreInvalidPath;
 
