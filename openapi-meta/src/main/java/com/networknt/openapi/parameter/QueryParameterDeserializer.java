@@ -36,19 +36,20 @@ public class QueryParameterDeserializer implements ParameterDeserializer{
 
 	@Override
 	public boolean isApplicable(HttpServerExchange exchange, Parameter parameter, Set<String> candidateParams) {
-		if (!candidateParams.contains(parameter.getName())) {
-			QueryParameterStyle style = QueryParameterStyle.of(parameter.getStyle());
-			ValueType valueType = StyleParameterDeserializer.getValueType(parameter);
+		var query = exchange.getQueryParameters();
+		String name = parameter.getName();
+		if (query.get(name) != null) return true;
 
-			return ValueType.OBJECT == valueType
-					&& parameter.isExplode()
-					&& QueryParameterStyle.FORM == style
-					&& null!=parameter.getSchema().getProperties()
-					&& parameter.getSchema().getProperties().keySet().stream().filter(prop->candidateParams.contains(prop)).findAny().isPresent();
-		}
+		// Only deepObject uses a bracketed key as a substitute for the parameter name.
+		QueryParameterStyle style = QueryParameterStyle.of(parameter.getStyle());
+		if (style == QueryParameterStyle.DEEPOBJECT) return candidateParams.contains(name);
 
-		return true;
-
+		// Exploded form objects are supplied as individual property names.
+		return style == QueryParameterStyle.FORM
+				&& StyleParameterDeserializer.getValueType(parameter) == ValueType.OBJECT
+				&& parameter.isExplode()
+				&& parameter.getSchema().getProperties() != null
+				&& parameter.getSchema().getProperties().keySet().stream().anyMatch(query::containsKey);
 	}
 }
 
