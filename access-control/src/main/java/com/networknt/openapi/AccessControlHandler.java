@@ -94,7 +94,7 @@ public class AccessControlHandler implements MiddlewareHandler {
     @SuppressWarnings("unchecked")
     public void handleRequest(final HttpServerExchange exchange) throws Exception {
         if (RequestPathValidator.hasDotSegment(exchange)) {
-            setExchangeStatus(exchange, RequestPathValidator.AMBIGUOUS_REQUEST_PATH);
+            sendDenial(exchange, RequestPathValidator.AMBIGUOUS_REQUEST_PATH);
             return;
         }
         AccessControlConfig config = AccessControlConfig.load();
@@ -115,7 +115,7 @@ public class AccessControlHandler implements MiddlewareHandler {
         if (!(value instanceof String endpoint) || endpoint.isBlank()) {
             logger.error("Access denied: cannot resolve endpoint for {} {}",
                     safeLogValue(String.valueOf(exchange.getRequestMethod())), safeLogValue(reqPath));
-            setExchangeStatus(exchange, REQUEST_PATH_DENIED);
+            sendDenial(exchange, REQUEST_PATH_DENIED);
             return;
         }
 
@@ -130,10 +130,10 @@ public class AccessControlHandler implements MiddlewareHandler {
         Map<String, Object> result = ruleExecutor.executeRules(endpoint, REQUEST_ACCESS, payload);
         if (result == null && config.isDefaultDeny()) {
             logger.error("Access control rule is missing and default deny is true for endpoint {}", endpoint);
-            setExchangeStatus(exchange, ACCESS_CONTROL_MISSING, endpoint);
+            sendDenial(exchange, ACCESS_CONTROL_MISSING, endpoint);
         } else if (result != null && !Boolean.TRUE.equals(result.get(RuleConstants.RESULT))) {
             logger.error(JsonMapper.toJson(result));
-            setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, endpoint);
+            sendDenial(exchange, ACCESS_CONTROL_ERROR, endpoint);
         } else if (payload.bodyRead && !parsed) {
             // A missing property can satisfy a negative condition. Verify absence before forwarding.
             forwardOnlyIfEmpty(exchange, endpoint);
@@ -247,6 +247,13 @@ public class AccessControlHandler implements MiddlewareHandler {
     }
 
     private void deny(HttpServerExchange exchange, String endpoint, String reason) {
+        logger.warn("Access denied: {} method={} contentType={}", reason,
+                safeLogValue(String.valueOf(exchange.getRequestMethod())),
+                safeLogValue(exchange.getRequestHeaders().getFirst(Headers.CONTENT_TYPE)));
+        sendDenial(exchange, ACCESS_CONTROL_ERROR, endpoint);
+    }
+
+    private void sendDenial(HttpServerExchange exchange, String code, Object... args) {
         // UndertowInputStream.close() drains unread bytes using the server timeout.
         // HTTP/2 shutdownReads sends RST_STREAM and discards the pending denial.
         if (exchange.getAttachment(AttachmentConstants.REQUEST_BODY) instanceof UndertowInputStream
@@ -271,10 +278,7 @@ public class AccessControlHandler implements MiddlewareHandler {
                 }
             }
         }
-        logger.warn("Access denied: {} method={} contentType={}", reason,
-                safeLogValue(String.valueOf(exchange.getRequestMethod())),
-                safeLogValue(exchange.getRequestHeaders().getFirst(Headers.CONTENT_TYPE)));
-        setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, endpoint);
+        setExchangeStatus(exchange, code, args);
     }
 
     static String safeLogValue(String value) {
