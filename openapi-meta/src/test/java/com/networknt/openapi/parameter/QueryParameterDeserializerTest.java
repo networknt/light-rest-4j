@@ -27,6 +27,18 @@ public class QueryParameterDeserializerTest extends ParameterDeserializerTest{
 	}
 
 	@Test
+	void usesCurrentValuesWhenAnEarlierHandlerRewritesTheQuery() {
+		Schema schema = new PojoSchema();
+		schema.setType("array");
+		Parameter parameter = new PoJoParameter(PARAM_NAME, "query", "form", false, schema);
+		var exchange = new HttpServerExchange(null);
+		exchange.setQueryString(PARAM_NAME + "=original%2Cvalue");
+		exchange.addQueryParam(PARAM_NAME, "3,4,5");
+
+		checkArray(exchange, parameter);
+	}
+
+	@Test
 	public void test_form_array() {
 		Schema schema = new PojoSchema();
 		schema.setType(ValueType.ARRAY.name().toLowerCase());
