@@ -1,5 +1,7 @@
 package com.networknt.openapi.parameter;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +38,23 @@ public enum PathParameterStyle {
 
 	public static boolean is(String styleStr, PathParameterStyle style) {
 		return style == of(styleStr);
+	}
+
+	/** Split serialized arrays before decoding so an encoded delimiter stays inside its item. */
+	public Object deserializeRawSegment(HttpServerExchange exchange, Parameter parameter, String segment) {
+		if (StyleParameterDeserializer.getValueType(parameter) == ValueType.ARRAY) {
+			var items = (List<?>) deserializeSegment(exchange, parameter, segment);
+			return items.stream().map(item -> decode(item.toString())).toList();
+		}
+		return deserializeSegment(exchange, parameter, decode(segment));
+	}
+
+	private static String decode(String segment) {
+		try {
+			return URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8);
+		} catch (IllegalArgumentException e) {
+			return segment;
+		}
 	}
 
 	/** Parse a matched OpenAPI segment when no handler template supplied a path parameter. */
