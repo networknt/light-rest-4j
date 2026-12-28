@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Request validation now uses the operation's header or cookie definition when it overrides a path-level parameter. Header names match regardless of case. Cookie names match exactly. Other path-level requirements still apply. See [#471](https://github.com/networknt/light-rest-4j/issues/471).
+
 - JWT, access control and OpenAPI validation now match `skipPathPrefixes` on whole path segments. Blank entries are ignored. Access control denies unresolved endpoints with HTTP 403 (`ERR10098`) even when `defaultDeny: false`. That setting only applies to resolved endpoints without rules. `JwtVerifyHandler`, `SimpleJwtVerifyHandler`, `SwtVerifyHandler`, access control and OpenAPI validation reject dot segments with HTTP 400 (`ERR10099`) before checking skip rules. **Before upgrading**, register protected routes in the spec and explicitly skip only paths intended to bypass access control. Remove literal and encoded dot segments from client and proxy paths. Add `ERR10098` and `ERR10099` if you override `status.yml`. Add explicit entries for sibling paths that should still be skipped. For example, `/health` covers `/health/live` but excludes `/health-admin`. Requires the light-4j matcher from [#2973](https://github.com/networknt/light-4j/issues/2973). See [#465](https://github.com/networknt/light-rest-4j/issues/465).
 
 - Access rules can read parsed `requestBody` maps and lists on all supported methods, including DELETE. When a rule reads this key, a nonempty unparsed body prevents forwarding (HTTP 403). Empty requests retain normal missing-field semantics. Role-only rules and endpoints without rules do not require body parsing.
