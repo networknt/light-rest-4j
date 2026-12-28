@@ -37,6 +37,7 @@ import io.undertow.util.Headers;
 import io.undertow.util.Protocols;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.xnio.IoUtils;
 import org.xnio.channels.Channels;
 
 import java.io.ByteArrayInputStream;
@@ -247,11 +248,22 @@ public class AccessControlHandler implements MiddlewareHandler {
 
     private void deny(HttpServerExchange exchange, String endpoint, String reason) {
         // UndertowInputStream.close() drains unread bytes using the server timeout.
-        // Stop that drain when an incomplete attached upload has already been denied.
+        // HTTP/2 shutdownReads sends RST_STREAM and discards the pending denial.
         if (exchange.getAttachment(AttachmentConstants.REQUEST_BODY) instanceof UndertowInputStream
                 && !exchange.isRequestComplete()) {
             var channel = Connectors.getExistingRequestChannel(exchange);
-            if (channel != null) {
+            if (Protocols.HTTP_2_0.equals(exchange.getProtocol())) {
+                // Return to Undertow's asynchronous drain so unread DATA restores flow-control
+                // credit without tying up a worker. Release the blocking wrapper after EOF.
+                var blocking = exchange.startBlocking(null);
+                exchange.addExchangeCompleteListener((ex, next) -> {
+                    try {
+                        IoUtils.safeClose(blocking);
+                    } finally {
+                        next.proceed();
+                    }
+                });
+            } else if (channel != null) {
                 try {
                     channel.shutdownReads();
                 } catch (IOException e) {
