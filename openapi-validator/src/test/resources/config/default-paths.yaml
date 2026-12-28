@@ -32,6 +32,27 @@ paths:
           schema: {type: array, minItems: 2, items: {type: string}}
       responses:
         '200': {description: OK}
+  /colors/{id}/{color}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: color, in: path, required: true, style: label, schema: {type: string, enum: [blue]}}
+      responses:
+        '200': {description: OK}
+  /counts/{id}/{count}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: count, in: path, required: true, style: label, schema: {type: integer}}
+      responses:
+        '200': {description: OK}
+  /flags/{id}/{active}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: active, in: path, required: true, style: label, schema: {type: boolean}}
+      responses:
+        '200': {description: OK}
   /labels/{id}/{tags}:
     get:
       parameters:
