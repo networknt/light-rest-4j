@@ -252,7 +252,7 @@ public class RequestValidator {
                                   final OpenApiOperation openApiOperation) {
 
         // validate path level parameters for headers first.
-        Optional<Status> optional = validatePathLevelHeaders(exchange, openApiOperation);
+        Optional<Status> optional = validatePathLevelParameters(exchange, openApiOperation, ParameterType.HEADER);
         if(optional.isPresent()) {
             return optional.get();
         } else {
@@ -262,20 +262,39 @@ public class RequestValidator {
         }
     }
 
-    private Optional<Status> validatePathLevelHeaders(final HttpServerExchange exchange, final OpenApiOperation openApiOperation) {
-    	ValidationResult result = validateDeserializedValues(exchange, openApiOperation.getPathObject().getParameters(), ParameterType.HEADER);
+    // An operation replaces a path parameter only at the same location. Header names ignore case.
+    private static Collection<Parameter> inheritedParameters(OpenApiOperation operation, ParameterType type) {
+        var pathParameters = operation.getPathObject().getParameters();
+        if (pathParameters.isEmpty()) return pathParameters;
 
-    	if (null!=result.getStatus() || result.getSkippedParameters().isEmpty()) {
-    		return Optional.ofNullable(result.getStatus());
-    	}
+        var operationParameters = operation.getOperation().getParameters();
+        if (operationParameters.isEmpty()) return pathParameters;
 
-    	return result.getSkippedParameters().stream()
-				        .map(p -> validateHeader(exchange, openApiOperation, p))
-				        .filter(s -> s != null)
-				        .findFirst();
+        Set<String> overrides = type == ParameterType.HEADER
+                ? new TreeSet<>(String.CASE_INSENSITIVE_ORDER) : new HashSet<>();
+        for (Parameter parameter : operationParameters) {
+            if (ParameterType.is(parameter.getIn(), type)) overrides.add(parameter.getName());
+        }
+        if (overrides.isEmpty()) return pathParameters;
+
+        return pathParameters.stream()
+                .filter(parameter -> ParameterType.is(parameter.getIn(), type))
+                .filter(parameter -> !overrides.contains(parameter.getName()))
+                .toList();
     }
 
+    private Optional<Status> validatePathLevelParameters(HttpServerExchange exchange, OpenApiOperation operation,
+                                                         ParameterType type) {
+        ValidationResult result = validateDeserializedValues(exchange, inheritedParameters(operation, type), type);
+        if (result.getStatus() != null || result.getSkippedParameters().isEmpty()) {
+            return Optional.ofNullable(result.getStatus());
+        }
 
+        return result.getSkippedParameters().stream()
+                .map(p -> validateHeader(exchange, operation, p))
+                .filter(Objects::nonNull)
+                .findFirst();
+    }
 
     private Optional<Status> validateOperationLevelHeaders(final HttpServerExchange exchange, final OpenApiOperation openApiOperation) {
     	ValidationResult result = validateDeserializedValues(exchange, openApiOperation.getOperation().getParameters(), ParameterType.HEADER);
@@ -294,7 +313,7 @@ public class RequestValidator {
 			final OpenApiOperation openApiOperation) {
 
 		// validate path level parameters for cookies first.
-		Optional<Status> optional = validatePathLevelCookies(exchange, openApiOperation);
+		Optional<Status> optional = validatePathLevelParameters(exchange, openApiOperation, ParameterType.COOKIE);
 		if (optional.isPresent()) {
 			return optional.get();
 		} else {
@@ -303,21 +322,6 @@ public class RequestValidator {
 			return optional.orElse(null);
 		}
 	}
-
-    private Optional<Status> validatePathLevelCookies(final HttpServerExchange exchange, final OpenApiOperation openApiOperation) {
-    	ValidationResult result = validateDeserializedValues(exchange, openApiOperation.getPathObject().getParameters(), ParameterType.COOKIE);
-
-    	if (null!=result.getStatus() || result.getSkippedParameters().isEmpty()) {
-    		return Optional.ofNullable(result.getStatus());
-    	}
-
-    	return result.getSkippedParameters().stream()
-				        .map(p -> validateHeader(exchange, openApiOperation, p))
-				        .filter(s -> s != null)
-				        .findFirst();
-    }
-
-
 
     private Optional<Status> validateOperationLevelCookies(final HttpServerExchange exchange, final OpenApiOperation openApiOperation) {
     	ValidationResult result = validateDeserializedValues(exchange, openApiOperation.getOperation().getParameters(), ParameterType.COOKIE);
