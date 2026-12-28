@@ -33,6 +33,10 @@ class ParameterInheritanceTest {
             var query = OpenApiHandler.getQueryParameters(exchange, true);
             var path = OpenApiHandler.getPathParameters(exchange, true);
             var headers = OpenApiHandler.getHeaderParameters(exchange, true);
+            if (path.containsKey("left")) {
+                exchange.getResponseSender().send(path.get("left") + "|" + path.get("right"));
+                return;
+            }
             exchange.getResponseSender().send("accepted|" + query.get("colors") + "|" + query.get("filter")
                     + "|" + headers.get("X-List") + "|" + path.get("tags"));
         });
@@ -76,6 +80,15 @@ class ParameterInheritanceTest {
             GET    | pages/1?tag=bad                          |        |        | ERR11004
             GET    | pages/0                                  |        |        | ERR11004
             GET    | pages/1?limit=51                         |        |        | ERR11004
+            GET    | pair/;left=x;mode=a%3Bb/and/;right=y;mode=dark |   |     | a;b
+            GET    | pair/;mode=light/and/;mode=dark          |        |        | light
+            GET    | pair/;mode=dark%20blue/and/;mode=dark    |        |        | dark blue
+            GET    | pair/;mode=a+b/and/;mode=dark            |        |        | a+b
+            GET    | pair/;mode=a%2Bb/and/;mode=dark          |        |        | a+b
+            GET    | pair/;mode=a%3Bb/and/;mode=dark          |        |        | a;b
+            GET    | pair/;mode=a%2520b/and/;mode=dark        |        |        | a%20b
+            GET    | pair/;mode=light/and/;other=x            |        |        | ERR11004
+            GET    | pair/;other=x/and/;mode=light            |        |        | ERR11004
             GET    | items/;mode=light                        |        |        | accepted
             GET    | items/;mode=light;size=2                 |        |        | accepted
             GET    | items/;Mode=light                        |        |        | ERR11004
@@ -114,6 +127,10 @@ class ParameterInheritanceTest {
             assertTrue(response.body().contains(expected), response.body());
         } else {
             assertEquals(200, response.statusCode(), response.body());
+            if (path.startsWith("pair/")) {
+                assertEquals("{mode=" + expected + "}|{mode=dark}", response.body());
+                return;
+            }
             switch (expected) {
                 case "parsed" -> assertEquals("accepted|[red, blue]|{mode=light}|[a, b]|null", response.body());
                 case "scalar" -> assertEquals("accepted|null|null|null|null", response.body());

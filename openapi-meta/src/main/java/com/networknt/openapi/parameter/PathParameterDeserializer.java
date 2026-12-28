@@ -5,9 +5,9 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import com.networknt.oas.model.Parameter;
-import com.networknt.oas.model.Schema;
 import com.networknt.openapi.OpenApiHandler;
 import com.networknt.utility.StringUtils;
 
@@ -119,40 +119,34 @@ class MatrixStyleDeserializer implements PathStyleDeserializer {
 
 			return valueList;
 		}else if (ValueType.OBJECT == valueType) {
-			Map<String, String> valueMap = new HashMap<>();
-
-			if (!exploade) {
-				values.forEach(v->valueMap.putAll(asMap(v, delimiter)));
-			}else {
-				Schema schema = parameter.getSchema();
-				String requestURI = exchange.getRequestURI();
-
-				for (String property : schema.getProperties().keySet()) {
-					String value = getValue(property, requestURI);
-					if (value != null) {
-						valueMap.put(property, value);
-					}
-				}
+			if (exploade) {
+				return explodedObject(parameter, values, UnaryOperator.identity());
 			}
-
+			Map<String, String> valueMap = new HashMap<>();
+			values.forEach(v -> valueMap.putAll(asMap(v, delimiter)));
 			return valueMap;
 		}
 
 		return null;
 	}
 
-	private String getValue(String prop, String uri) {
-		String key = String.format(";%s=", prop);
-
-		int index = uri.indexOf(key);
-		if (index < 0) return null;
-
-		int start = index + key.length();
-		int end = start;
-		while (end < uri.length() && uri.charAt(end) != ';' && uri.charAt(end) != '/') {
-			end++;
+	static Map<String, String> explodedObject(Parameter parameter, Collection<String> segments,
+			UnaryOperator<String> decode) {
+		var properties = parameter.getSchema().getProperties();
+		Map<String, String> result = new HashMap<>();
+		for (String segment : segments) {
+			String[] fields = segment.split(Delimiters.SEMICOLON);
+			for (int i = 1; i < fields.length; i++) {
+				String field = fields[i];
+				int separator = field.indexOf('=');
+				if (separator <= 0) continue;
+				String name = decode.apply(field.substring(0, separator));
+				if (properties.containsKey(name)) {
+					result.putIfAbsent(name, decode.apply(field.substring(separator + 1)));
+				}
+			}
 		}
-		return uri.substring(start, end);
+		return result;
 	}
 
 	@Override

@@ -30,6 +30,32 @@ paths:
     get:
       responses:
         '200': {description: OK}
+  /pair/{left}/and/{right}:
+    parameters:
+      - name: left
+        in: path
+        required: true
+        style: matrix
+        explode: true
+        schema:
+          type: object
+          required: [mode]
+          properties:
+            mode: {type: string, enum: [light, 'dark blue', 'a+b', 'a;b', 'a%20b']}
+    get:
+      parameters:
+        - name: right
+          in: path
+          required: true
+          style: matrix
+          explode: true
+          schema:
+            type: object
+            required: [mode]
+            properties:
+              mode: {type: string}
+      responses:
+        '200': {description: OK}
   /items/{options}:
     parameters:
       - name: options
