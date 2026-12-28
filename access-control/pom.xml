@@ -33,6 +33,22 @@
     <dependencies>
         <dependency>
             <groupId>com.networknt</groupId>
+            <artifactId>expect100continue</artifactId>
+            <version>${version.light-4j}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>openapi-meta</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>body</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.networknt</groupId>
             <artifactId>unified-config</artifactId>
         </dependency>
         <dependency>

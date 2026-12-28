@@ -1,9 +1,28 @@
-# service.yml
+expect-100-continue.enabled: true
+expect-100-continue.inPlacePathPrefixes: ["/injected/"]
+expect-100-continue.ignoredPathPrefixes: []
+request-injection.appliedBodyInjectionPathPrefixes: ["/injected/"]
 service.singletons:
+  - com.networknt.handler.RequestInterceptor:
+      - com.networknt.body.RequestBodyInterceptor
   - com.networknt.rule.RuleExecutor:
       - com.networknt.rule.MultiThreadRuleExecutor
 # rule.yml
 rule.ruleBodies:
+  role:
+    ruleId: role
+    ruleType: req-acc
+    conditions:
+      - {conditionId: check, propertyPath: auditInfo.role, operatorCode: isNotNull, index: 1}
+    conditionExpression: check
+    actions: []
+  body:
+    ruleId: body
+    ruleType: req-acc
+    conditions:
+      - {conditionId: check, propertyPath: requestBody.blocked, operatorCode: isNull, index: 1}
+    conditionExpression: check
+    actions: []
   test-access-rule:
     hostId: "01964b05-552a-7c4b-9184-6857e7f3dc5f"
     ruleType: "req-acc"
@@ -24,6 +43,16 @@ access-control.skipPathPrefixes:
   - /health
 
 rule.endpointRules:
+  /injected/body@delete:
+    req-acc: [body]
+  /injected/role@post:
+    req-acc: [role]
+  /injected/body@post:
+    req-acc: [body]
+  /plain/role@post:
+    req-acc: [role]
+  /plain/body@post:
+    req-acc: [body]
   dummy@get:
     req-acc:
       - test-access-rule
