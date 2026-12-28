@@ -27,6 +27,7 @@ import com.networknt.rule.RuleConstants;
 import com.networknt.rule.RuleExecutor;
 import com.networknt.service.SingletonServiceFactory;
 import io.undertow.Handlers;
+import io.undertow.io.UndertowInputStream;
 import io.undertow.server.Connectors;
 import io.undertow.server.HttpHandler;
 import io.undertow.server.HttpServerExchange;
@@ -38,6 +39,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xnio.channels.Channels;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -194,16 +196,23 @@ public class AccessControlHandler implements MiddlewareHandler {
         } else if (exchange.isInIoThread()) {
             exchange.dispatch(ex -> forwardOnlyIfEmpty(ex, endpoint));
         } else {
-            // Unknown length: an HTTP/2 stream can end with an empty DATA frame. Read at most
-            // one byte, and only when the rule needs the body and any data means denial.
+            // An HTTP/2 stream can end with an empty DATA frame. Probe only after
+            // a body lookup and bound the wait for data or EOF on the request channel.
             boolean empty;
             try {
-                if (body instanceof InputStream stream) {
-                    empty = stream.read() == -1;
+                if (body instanceof ByteArrayInputStream bytes) {
+                    empty = bytes.available() == 0;
+                } else if (body != null && !(body instanceof UndertowInputStream)) {
+                    // A custom InputStream has no bounded read contract.
+                    empty = false;
+                } else if (body instanceof UndertowInputStream stream && stream.available() > 0) {
+                    // Check Undertow's private buffer before probing the underlying channel.
+                    empty = false;
                 } else if (exchange.isRequestComplete()) {
                     empty = true;
                 } else {
-                    var channel = exchange.getRequestChannel();
+                    // BodyHandler has already claimed the channel for its blocking input stream.
+                    var channel = body == null ? exchange.getRequestChannel() : Connectors.getExistingRequestChannel(exchange);
                     if (channel == null) {
                         deny(exchange, endpoint, "request channel unavailable");
                         return;
@@ -215,7 +224,7 @@ public class AccessControlHandler implements MiddlewareHandler {
                         return;
                     }
                     empty = read == -1;
-                    if (empty) Connectors.resetRequestChannel(exchange);
+                    if (empty && body == null) Connectors.resetRequestChannel(exchange);
                 }
             } catch (IOException e) {
                 deny(exchange, endpoint, "body read failed");
@@ -237,6 +246,19 @@ public class AccessControlHandler implements MiddlewareHandler {
     }
 
     private void deny(HttpServerExchange exchange, String endpoint, String reason) {
+        // UndertowInputStream.close() drains unread bytes using the server timeout.
+        // Stop that drain when an incomplete attached upload has already been denied.
+        if (exchange.getAttachment(AttachmentConstants.REQUEST_BODY) instanceof UndertowInputStream
+                && !exchange.isRequestComplete()) {
+            var channel = Connectors.getExistingRequestChannel(exchange);
+            if (channel != null) {
+                try {
+                    channel.shutdownReads();
+                } catch (IOException e) {
+                    logger.debug("Incomplete upload closed during access denial", e);
+                }
+            }
+        }
         logger.warn("Access denied: {} method={} contentType={}", reason,
                 safeLogValue(String.valueOf(exchange.getRequestMethod())),
                 safeLogValue(exchange.getRequestHeaders().getFirst(Headers.CONTENT_TYPE)));

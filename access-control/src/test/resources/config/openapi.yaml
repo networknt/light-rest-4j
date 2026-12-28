@@ -8,6 +8,9 @@ paths:
       responses:
         '200': {description: OK}
   /injected/body:
+    delete:
+      responses:
+        '200': {description: OK}
     post:
       responses:
         '200': {description: OK}

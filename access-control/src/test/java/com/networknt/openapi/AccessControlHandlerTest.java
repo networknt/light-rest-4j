@@ -17,6 +17,7 @@
 package com.networknt.openapi;
 
 import com.networknt.access.AccessControlConfig;
+import com.networknt.body.BodyHandler;
 import com.networknt.http.HttpMethod;
 import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.rule.MultiThreadRuleExecutor;
@@ -383,7 +384,7 @@ public class AccessControlHandlerTest {
         assertDecision(request, false, "allowed");
         Assertions.assertEquals(2, stream.available());
         assertDecision(request, true, "ERR10067");
-        Assertions.assertEquals(1, stream.available());
+        Assertions.assertEquals(2, stream.available());
     }
 
     private AccessControlHandler bodyRuleHandler() {
@@ -418,6 +419,37 @@ public class AccessControlHandlerTest {
                     String status = reader.readLine();
                     Assertions.assertNotNull(status);
                     Assertions.assertTrue(status.startsWith("HTTP/1.1 403"), status);
+                }
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
+    @Test
+    void attachedStreamProbeTimesOutWithoutWaitingForTheServerTimeout() throws Exception {
+        var body = new BodyHandler();
+        body.setNext(bodyRuleHandler());
+        var server = Undertow.builder().addHttpListener(0, "127.0.0.1")
+                .setIoThreads(1).setWorkerThreads(2)
+                .setHandler(exchange -> {
+                    exchange.putAttachment(AttachmentConstants.AUDIT_INFO,
+                            new HashMap<>(Map.of(Constants.ENDPOINT_STRING, "orders@post")));
+                    body.handleRequest(exchange);
+                }).build();
+        server.start();
+        try {
+            int port = ((InetSocketAddress) server.getListenerInfo().get(0).getAddress()).getPort();
+            for (String data : List.of("0\r\n\r\n", "1\r\nx\r\n0\r\n\r\n", "1\r\nx\r\n", "")) {
+                try (var socket = new Socket("127.0.0.1", port)) {
+                    socket.setSoTimeout(10000);
+                    String headers = "POST /orders HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/xml\r\n"
+                            + "Transfer-Encoding: chunked\r\n\r\n";
+                    socket.getOutputStream().write((headers + data).getBytes(StandardCharsets.US_ASCII));
+                    var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+                    String status = reader.readLine();
+                    Assertions.assertNotNull(status);
+                    Assertions.assertTrue(status.startsWith(data.startsWith("0") ? "HTTP/1.1 200" : "HTTP/1.1 403"), status);
                 }
             }
         } finally {

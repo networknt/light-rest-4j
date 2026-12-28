@@ -16,6 +16,7 @@
 
 package com.networknt.openapi;
 
+import com.networknt.expect100continue.Expect100ContinueHandler;
 import com.networknt.handler.RequestInterceptorInjectionHandler;
 import com.networknt.httpstring.AttachmentConstants;
 import io.undertow.Undertow;
@@ -58,7 +59,9 @@ class GatewayAccessTest {
                 access.handleRequest(exchange);
             });
             var api = new OpenApiHandler();
-            api.setNext(injection);
+            var expect = new Expect100ContinueHandler();
+            expect.setNext(injection);
+            api.setNext(expect);
             var gateway = listen(exchange -> {
                 // Supply a synthetic audit role without requiring a token provider.
                 Map<String, Object> audit = new HashMap<>();
@@ -76,6 +79,11 @@ class GatewayAccessTest {
                     post(client, base.resolve("body"), json, true, injected, injected ? 200 : 403);
                     post(client, base.resolve("body"), "{\"blocked\":true}", true, injected, 403);
                 }
+                URI body = address(gateway).resolve("/injected/body");
+                send(client, body, "POST", json, true, true, true, 200);
+                send(client, body, "POST", "{\"blocked\":true}", true, true, true, 403);
+                // The built-in injector does not parse DELETE even on a listed path.
+                send(client, body, "DELETE", json, true, false, false, 403);
             } finally {
                 gateway.stop();
             }
@@ -85,10 +93,16 @@ class GatewayAccessTest {
     }
 
     private void post(HttpClient client, URI uri, String json, boolean role, boolean injected, int expected) throws Exception {
+        send(client, uri, "POST", json, role, injected, false, expected);
+    }
+
+    private void send(HttpClient client, URI uri, String method, String json, boolean role,
+                      boolean injected, boolean expectContinue, int expected) throws Exception {
         int before = hits.get();
         parsed.set(!injected);
         var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(8))
-                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json));
+                .expectContinue(expectContinue).header("Content-Type", "application/json")
+                .method(method, HttpRequest.BodyPublishers.ofString(json));
         if (role) request.header("X-Test-Role", "operator");
         var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(expected, response.statusCode(), uri.toString());
