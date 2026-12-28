@@ -1,0 +1,66 @@
+openapi: 3.0.3
+info: {title: Cookie validation, version: '1'}
+servers: [{url: /cookies}]
+paths:
+  /content:
+    get:
+      parameters:
+        - name: tenant
+          in: cookie
+          content:
+            application/json:
+              schema: {type: integer}
+        - {name: count, in: cookie, schema: {$ref: '#/components/schemas/Count'}}
+      responses:
+        '200': {description: OK}
+    post:
+      parameters:
+        - name: tenant
+          in: cookie
+          required: true
+          content:
+            application/json:
+              schema: {type: integer}
+      responses:
+        '200': {description: OK}
+  /required:
+    get:
+      parameters:
+        - {name: tenant, in: cookie, required: true, schema: {type: string, enum: [blue]}}
+      responses:
+        '200': {description: OK}
+  /optional:
+    get:
+      parameters:
+        - {name: label, in: cookie, schema: {type: string, pattern: '^[a-z]+$'}}
+        - {name: count, in: cookie, schema: {type: integer, minimum: 2}}
+        - {name: price, in: cookie, schema: {type: number, maximum: 2.5}}
+        - {name: active, in: cookie, schema: {type: boolean, enum: [false]}}
+      responses:
+        '200': {description: OK}
+  /inherited:
+    parameters:
+      - {name: tenant, in: cookie, required: true, schema: {type: string, enum: [blue]}}
+      - name: tags
+        in: cookie
+        required: true
+        explode: false
+        schema: {type: array, minItems: 2, items: {type: string}}
+      - name: prefs
+        in: cookie
+        required: true
+        explode: false
+        schema: {type: object, required: [mode], properties: {mode: {type: string, enum: [light]}}}
+    get:
+      responses:
+        '200': {description: OK}
+    post:
+      parameters:
+        - {name: tags, in: cookie, required: false, schema: {type: string, enum: [single]}}
+        - {name: tenant, in: header, required: false, schema: {type: string}}
+        - {name: Prefs, in: cookie, required: false, schema: {type: string}}
+      responses:
+        '200': {description: OK}
+components:
+  schemas:
+    Count: {type: integer, minimum: 2}
