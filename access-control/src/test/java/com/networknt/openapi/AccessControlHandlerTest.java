@@ -52,6 +52,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.SubmissionPublisher;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.HashMap;
@@ -451,6 +452,67 @@ public class AccessControlHandlerTest {
                     Assertions.assertNotNull(status);
                     Assertions.assertTrue(status.startsWith(data.startsWith("0") ? "HTTP/1.1 200" : "HTTP/1.1 403"), status);
                 }
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
+    @Test
+    void http2ReturnsForbiddenForAttachedRawUploads() throws Exception {
+        var committed = new CountDownLatch(1);
+        var body = new BodyHandler();
+        body.setNext(bodyRuleHandler());
+        var server = Undertow.builder().addHttpListener(0, "127.0.0.1")
+                .setServerOption(UndertowOptions.ENABLE_HTTP2, true)
+                .setIoThreads(1).setWorkerThreads(1)
+                .setHandler(exchange -> {
+                    if (exchange.getRequestMethod().equalToString("GET")) {
+                        exchange.getResponseSender().send("upgrade");
+                        return;
+                    }
+                    if (exchange.getRequestHeaders().contains("X-Stalled")) {
+                        exchange.addResponseCommitListener(ex -> committed.countDown());
+                    }
+                    exchange.putAttachment(AttachmentConstants.AUDIT_INFO,
+                            new HashMap<>(Map.of(Constants.ENDPOINT_STRING, "orders@post")));
+                    body.handleRequest(exchange);
+                }).build();
+        server.start();
+        try (var client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).build()) {
+            int port = ((InetSocketAddress) server.getListenerInfo().get(0).getAddress()).getPort();
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/orders"))
+                    .timeout(Duration.ofSeconds(10));
+            var response = client.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
+            Assertions.assertEquals(HttpClient.Version.HTTP_2, response.version());
+            request.header("Content-Type", "application/xml");
+            for (var upload : List.of(HttpRequest.BodyPublishers.ofString("<order/>"),
+                    HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(new byte[]{1})))) {
+                response = client.send(request.POST(upload).build(), HttpResponse.BodyHandlers.ofString());
+                Assertions.assertEquals(HttpClient.Version.HTTP_2, response.version());
+                Assertions.assertEquals(403, response.statusCode());
+                Assertions.assertTrue(response.body().contains("ERR10067"));
+            }
+            // Exceed the initial HTTP/2 connection window to catch unread DATA on denied streams.
+            for (int i = 0; i < 12; i++) {
+                response = client.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(new byte[8192])).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                Assertions.assertEquals(HttpClient.Version.HTTP_2, response.version());
+                Assertions.assertEquals(403, response.statusCode());
+            }
+            try (var pending = new SubmissionPublisher<ByteBuffer>()) {
+                var upload = HttpRequest.BodyPublishers.fromPublisher(pending);
+                var result = client.sendAsync(request.header("X-Stalled", "true").POST(upload).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                // HttpClient waits for its publisher to finish even after receiving END_STREAM.
+                Assertions.assertTrue(committed.await(8, TimeUnit.SECONDS));
+                // The only worker must be free before the client finishes its upload.
+                server.getWorker().submit(() -> {}).get(2, TimeUnit.SECONDS);
+                pending.close();
+                response = result.get(3, TimeUnit.SECONDS);
+                Assertions.assertEquals(HttpClient.Version.HTTP_2, response.version());
+                Assertions.assertEquals(403, response.statusCode());
+                Assertions.assertTrue(response.body().contains("ERR10067"));
             }
         } finally {
             server.stop();
