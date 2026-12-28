@@ -305,22 +305,26 @@ public class RequestValidator {
         for (Parameter parameter : EffectiveParameters.cookies(operation)) {
             String name = parameter.getName();
             Object value = parsed == null ? null : parsed.get(name);
-            if (value == null) {
-                var cookie = exchange.getRequestCookie(name);
-                if (cookie == null) {
-                    if (Boolean.TRUE.equals(parameter.getRequired())) {
-                        return new Status(VALIDATOR_REQUEST_PARAMETER_HEADER_MISSING, name, operation.getPathString().original());
-                    }
-                    continue;
+            var cookie = value == null ? exchange.getRequestCookie(name) : null;
+            if (value == null && cookie == null) {
+                if (Boolean.TRUE.equals(parameter.getRequired())) {
+                    return new Status(VALIDATOR_REQUEST_PARAMETER_HEADER_MISSING, name, operation.getPathString().original());
                 }
-                String type = parameter.getSchema().getType();
+                continue;
+            }
+
+            // Parameters declared with content have no parameter schema. Only enforce presence.
+            var schema = (SchemaImpl) parameter.getSchema();
+            if (schema == null || !Overlay.isPresent(schema)) continue;
+            if (value == null) {
+                String type = schema.getType();
                 value = cookieValue(cookie.getValue(), type);
                 if (value == null) {
                     return new Status(SchemaValidator.VALIDATOR_SCHEMA, "Invalid " + type + " cookie: " + name);
                 }
             }
             JsonNode node = Config.getInstance().getMapper().valueToTree(value);
-            Status status = schemaValidator.validate(node, Overlay.toJson((SchemaImpl) parameter.getSchema()), name);
+            Status status = schemaValidator.validate(node, Overlay.toJson(schema), name);
             if (status != null) return status;
         }
         return null;
