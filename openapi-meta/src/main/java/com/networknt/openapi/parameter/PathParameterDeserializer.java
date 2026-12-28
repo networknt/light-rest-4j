@@ -96,9 +96,7 @@ class MatrixStyleDeserializer implements PathStyleDeserializer {
 		String start = String.format("%s%s=", Delimiters.SEMICOLON, parameter.getName());
 
 		if (ValueType.PRIMITIVE == valueType) {
-			StringBuilder builder = new StringBuilder();
-			values.forEach(v->builder.append(trimStart(v, start)));
-			return builder.toString();
+			return trimStart(joinMatrixValues(values), start);
 		}else if (ValueType.ARRAY == valueType) {
 			List<String> valueList = new ArrayList<>();
 
@@ -122,12 +120,22 @@ class MatrixStyleDeserializer implements PathStyleDeserializer {
 			if (exploade) {
 				return explodedObject(parameter, values, UnaryOperator.identity());
 			}
-			Map<String, String> valueMap = new HashMap<>();
-			values.forEach(v -> valueMap.putAll(asMap(v, delimiter)));
-			return valueMap;
+			return asMap(joinMatrixValues(values), delimiter);
 		}
 
 		return null;
+	}
+
+	// Callers without a matched raw path only have Undertow's decoded pieces.
+	private static String joinMatrixValues(Collection<String> values) {
+		if (values.size() == 1) return values.iterator().next();
+		var parts = new ArrayList<>(values);
+		// Without the raw segment a blank item is indistinguishable from a template
+		// placeholder. Remove at most one, preferring the end used by Handler.start.
+		int last = parts.size() - 1;
+		if (last >= 0 && StringUtils.isBlank(parts.get(last))) parts.remove(last);
+		else if (!parts.isEmpty() && StringUtils.isBlank(parts.get(0))) parts.remove(0);
+		return String.join(Delimiters.COMMA, parts);
 	}
 
 	static Map<String, String> explodedObject(Parameter parameter, Collection<String> segments,

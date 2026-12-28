@@ -142,6 +142,45 @@ public class PathParameterDeserializerTest extends ParameterDeserializerTest{
  * the below code simulates the parsing results in light-4j handler chains.
  */
 	@Test
+	void joinsSplitMatrixScalarWithoutRawPath() {
+		Schema schema = new PojoSchema();
+		schema.setType("string");
+		Parameter parameter = new PoJoParameter(PARAM_NAME, "path", "matrix", false, schema);
+		var exchange = new HttpServerExchange(null);
+		exchange.addPathParam(PARAM_NAME, "a");
+		exchange.addPathParam(PARAM_NAME, "b");
+
+		checkString(exchange, parameter, "a,b");
+	}
+
+	@Test
+	void removesOnlyTheTrailingMatrixPlaceholder() {
+		Schema schema = new PojoSchema();
+		schema.setType("string");
+		Parameter parameter = new PoJoParameter(PARAM_NAME, "path", "matrix", false, schema);
+		var exchange = new HttpServerExchange(null);
+		exchange.addPathParam(PARAM_NAME, "");
+		exchange.addPathParam(PARAM_NAME, "a");
+		exchange.addPathParam(PARAM_NAME, " ");
+
+		checkString(exchange, parameter, ",a");
+	}
+
+	@Test
+	void joinsSplitMatrixObjectWithoutRawPath() {
+		Schema schema = new PojoSchema();
+		schema.setType("object");
+		Parameter parameter = new PoJoParameter(PARAM_NAME, "path", "matrix", false, schema);
+		var exchange = new HttpServerExchange(null);
+		exchange.addPathParam(PARAM_NAME, "role");
+		exchange.addPathParam(PARAM_NAME, "admin");
+		exchange.addPathParam(PARAM_NAME, "firstName");
+		exchange.addPathParam(PARAM_NAME, "Alex");
+
+		checkMap(exchange, parameter, 2);
+	}
+
+	@Test
 	public void test_matrix_primitive() {
 		Schema schema = new PojoSchema();
 		schema.setType("string");

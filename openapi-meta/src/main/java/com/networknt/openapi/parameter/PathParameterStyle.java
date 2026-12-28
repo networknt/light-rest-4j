@@ -2,6 +2,7 @@ package com.networknt.openapi.parameter;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,14 +44,22 @@ public enum PathParameterStyle {
 	/** Split arrays and object fields before decoding their contents. */
 	public Object deserializeRawSegment(HttpServerExchange exchange, Parameter parameter, String segment) {
 		ValueType type = StyleParameterDeserializer.getValueType(parameter);
-		if (this == MATRIX && type == ValueType.OBJECT && parameter.isExplode()) {
-			return MatrixStyleDeserializer.explodedObject(parameter, List.of(segment), PathParameterStyle::decode);
+		if (this == MATRIX) {
+			if (!segment.startsWith(Delimiters.SEMICOLON)) return null;
+			boolean explode = Boolean.TRUE.equals(parameter.isExplode());
+			if (explode && (type == ValueType.OBJECT || hasUntypedProperties(parameter))) {
+				return MatrixStyleDeserializer.explodedObject(parameter, List.of(segment), PathParameterStyle::decode);
+			}
+			var values = matrixValues(segment, parameter.getName());
+			if (values.isEmpty()) return null;
+			segment = values.get(0);
+			if (type == ValueType.ARRAY) {
+				if (explode) return values.stream().map(PathParameterStyle::decode).toList();
+				if (segment.isEmpty()) return List.of();
+				return deserializer.asList(segment, Delimiters.COMMA).stream().map(PathParameterStyle::decode).toList();
+			}
 		}
 		if (type == ValueType.OBJECT) {
-			if (this == MATRIX) {
-				segment = matrixValue(segment, parameter.getName());
-				if (segment == null) return Map.of();
-			}
 			var fields = (Map<?, ?>) deserializeSegment(exchange, parameter, segment);
 			Map<String, String> result = new HashMap<>();
 			fields.forEach((key, value) -> result.put(decode(key.toString()), decode(value.toString())));
@@ -63,15 +72,24 @@ public enum PathParameterStyle {
 		return deserializeSegment(exchange, parameter, decode(segment));
 	}
 
-	private static String matrixValue(String segment, String name) {
+	private static boolean hasUntypedProperties(Parameter parameter) {
+		var schema = parameter.getSchema();
+		return schema != null && schema.getType() == null
+				&& schema.getProperties() != null && !schema.getProperties().isEmpty();
+	}
+
+	private static List<String> matrixValues(String segment, String name) {
+		List<String> values = new ArrayList<>();
 		String[] fields = segment.split(Delimiters.SEMICOLON);
 		for (int i = 1; i < fields.length; i++) {
-			int separator = fields[i].indexOf('=');
-			if (separator > 0 && name.equals(decode(fields[i].substring(0, separator)))) {
-				return fields[i].substring(separator + 1);
+			String field = fields[i];
+			int separator = field.indexOf('=');
+			if (name.equals(decode(separator < 0 ? field : field.substring(0, separator)))) {
+				// A bare ;name is present with an empty value, unlike a missing name.
+				values.add(separator < 0 ? "" : field.substring(separator + 1));
 			}
 		}
-		return null;
+		return values;
 	}
 
 	private static String decode(String segment) {
