@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Before upgrading**, review access rules that read `pathParameters`. With OpenAPI parsing, rules now use parsed path values on both HTTP/1.1 and HTTP/2. A scalar such as `;code=a,b` gives `pathParameters.code.First` the full string `a,b`. For arrays, `pathParameters.tags.First` and `pathParameters.tags.Last` select parsed items. For objects, replace positional checks such as `pathParameters.options.First` with named fields such as `pathParameters.options.mode`. The standard rule executor denies requests when a rule reads `First` or `Last` on an object without that declared property. Parameters without parsed values retain Undertow’s original deques. See [#497](https://github.com/networknt/light-rest-4j/issues/497).
+
 - **Before upgrading**, check matrix path parameters against their declared names. Matrix scalars now preserve commas on HTTP/1.1 and HTTP/2, so `;code=a,b` supplies `a,b` on both protocols. Matrix segments must start with a semicolon. A missing or misspelled name for a matrix scalar, array or non-exploded object now returns HTTP 400 (`ERR11004`). A bare `;options` still supplies an empty object when the schema permits it. See [#484](https://github.com/networknt/light-rest-4j/issues/484).
 
 - **Before upgrading**, send literal commas between items in non-exploded `form` query arrays and objects and between fields in comma-delimited path objects. An encoded comma (`%2C`) stays inside a key or value. For example, `?colors=red%2Cblue` now supplies one item, while `?colors=red,blue` supplies two. Validation and services both see this change, even when the request still passes validation. Space- and pipe-delimited query lists keep their existing behavior. See [#489](https://github.com/networknt/light-rest-4j/issues/489).
