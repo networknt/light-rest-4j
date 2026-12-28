@@ -40,7 +40,6 @@
         <dependency>
             <groupId>com.networknt</groupId>
             <artifactId>openapi-meta</artifactId>
-            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>com.networknt</groupId>

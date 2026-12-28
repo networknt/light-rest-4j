@@ -1,0 +1,47 @@
+openapi: 3.0.3
+info: {title: Path access rules, version: '1'}
+servers: [{url: /api}]
+paths:
+  /scalar/{code}:
+    parameters:
+      - {in: path, name: code, required: true, style: matrix, schema: {type: string}}
+    get: &ok
+      responses:
+        '200': {description: OK}
+  /array/{tags}:
+    parameters:
+      - {in: path, name: tags, required: true, style: matrix, explode: false, schema: &array {type: array, items: {type: string}}}
+    get: *ok
+  /repeated/{tags}:
+    parameters:
+      - {in: path, name: tags, required: true, style: matrix, explode: true, schema: *array}
+    get: *ok
+  /object/{options}:
+    parameters:
+      - {in: path, name: options, required: true, style: matrix, explode: false, schema: &options {type: object, properties: {mode: {type: string}}}}
+    get: *ok
+  /exploded/{options}:
+    parameters:
+      - {in: path, name: options, required: true, style: matrix, explode: true, schema: *options}
+    get: *ok
+  /ordinary/{id}:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string}}
+    get: *ok
+  /alias/{options}:
+    parameters:
+      - {in: path, name: options, required: true, style: matrix, explode: true, schema: *options}
+    get: *ok
+  /legacy/{options}:
+    parameters:
+      - {in: path, name: options, required: true, style: matrix, explode: false, schema: *options}
+    get: *ok
+  /mixed/{id}/{tags}:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string}}
+      - {in: path, name: tags, required: true, style: matrix, explode: false, schema: *array}
+    get: *ok
+  /declared/{options}:
+    parameters:
+      - {in: path, name: options, required: true, style: matrix, explode: false, schema: {type: object, properties: {First: {type: string}}}}
+    get: *ok

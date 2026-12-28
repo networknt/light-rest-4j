@@ -23,9 +23,13 @@ import com.networknt.handler.Handler;
 import com.networknt.handler.MiddlewareHandler;
 import com.networknt.http.HttpMethod;
 import com.networknt.httpstring.AttachmentConstants;
+import com.networknt.oas.model.Parameter;
+import com.networknt.openapi.parameter.EffectiveParameters;
+import com.networknt.openapi.parameter.PathParameterStyle;
 import com.networknt.rule.RuleConstants;
 import com.networknt.rule.RuleExecutor;
 import com.networknt.service.SingletonServiceFactory;
+import com.networknt.utility.Constants;
 import io.undertow.Handlers;
 import io.undertow.io.UndertowInputStream;
 import io.undertow.server.Connectors;
@@ -134,6 +138,8 @@ public class AccessControlHandler implements MiddlewareHandler {
         } else if (result != null && !Boolean.TRUE.equals(result.get(RuleConstants.RESULT))) {
             logger.error(JsonMapper.toJson(result));
             sendDenial(exchange, ACCESS_CONTROL_ERROR, endpoint);
+        } else if (payload.invalidPathLookup) {
+            deny(exchange, endpoint, "use a field name instead of First or Last on a path object");
         } else if (payload.bodyRead && !parsed) {
             // A missing property can satisfy a negative condition. Verify absence before forwarding.
             forwardOnlyIfEmpty(exchange, endpoint);
@@ -150,6 +156,39 @@ public class AccessControlHandler implements MiddlewareHandler {
     // so a config reload cannot change the assigned rules between inspection and execution.
     private static final class RulePayload extends HashMap<String, Object> {
         private volatile boolean bodyRead;
+        private volatile boolean invalidPathLookup;
+
+        // A negative comparison against a retired deque accessor must not succeed on null.
+        private final class PathObject extends HashMap<Object, Object> {
+            private final Set<String> declared;
+
+            PathObject(Map<?, ?> fields, Parameter parameter) {
+                super(fields);
+                var schema = parameter == null ? null : parameter.getSchema();
+                declared = schema == null || schema.getProperties() == null ? Set.of() : schema.getProperties().keySet();
+            }
+
+            @Override
+            public Object get(Object key) {
+                return getOrDefault(key, null);
+            }
+
+            @Override
+            public Object getOrDefault(Object key, Object fallback) {
+                // Only the schema can establish that First or Last is an actual object field.
+                if (key instanceof String field && ("First".equalsIgnoreCase(field) || "Last".equalsIgnoreCase(field))
+                        && !declared.contains(field)) {
+                    invalidPathLookup = true;
+                }
+                return super.getOrDefault(key, fallback);
+            }
+        }
+
+        // yaml-rule includes the payload string in lookup errors, for example First on an empty deque.
+        @Override
+        public String toString() {
+            return "[access control payload redacted]";
+        }
 
         private void recordRead(Object key) {
             if ("requestBody".equals(key)) bodyRead = true;
@@ -287,6 +326,43 @@ public class AccessControlHandler implements MiddlewareHandler {
         return value.substring(0, end).replaceAll("[^!-~]", "_");
     }
 
+    private static Map<String, ?> rulePathParameters(HttpServerExchange exchange, Map<String, Object> auditInfo,
+                                                     Map<String, Object> payload) {
+        Map<String, ?> parsed = OpenApiHandler.getPathParameters(exchange, true);
+        if (parsed.isEmpty()) return exchange.getPathParameters();
+
+        Map<String, Object> parameters = new HashMap<>(exchange.getPathParameters());
+        var declarations = auditInfo.get(Constants.OPENAPI_OPERATION_STRING) instanceof OpenApiOperation operation
+                ? EffectiveParameters.resolve(exchange, operation) : null;
+        parsed.forEach((name, value) -> {
+            // yaml-rule resolves First and Last on deques, but only numeric indexes on lists.
+            if (value instanceof List<?> items) {
+                parameters.put(name, new ArrayDeque<>(items));
+            } else if (value instanceof Map<?, ?> fields) {
+                var parameter = declarations == null ? null : declarations.path(name);
+                parameters.put(name, payload instanceof RulePayload rules
+                        ? rules.new PathObject(fields, parameter) : new HashMap<>(fields));
+                if (parameter != null && PathParameterStyle.is(parameter.getStyle(), PathParameterStyle.MATRIX)
+                        && parameter.isExplode()) {
+                    updateMatrixAliases(parameters, declarations, fields);
+                }
+            } else {
+                parameters.put(name, new ArrayDeque<>(List.of(value)));
+            }
+        });
+        return parameters;
+    }
+
+    // Undertow also exposes exploded fields by name. Never replace another declared path parameter.
+    private static void updateMatrixAliases(Map<String, Object> parameters, EffectiveParameters declarations,
+                                            Map<?, ?> fields) {
+        fields.forEach((key, item) -> {
+            if (key instanceof String field && parameters.containsKey(field) && declarations.path(field) == null) {
+                parameters.put(field, new ArrayDeque<>(List.of(item)));
+            }
+        });
+    }
+
     /**
      * Populate the rule engine payload with basic request information.
      *
@@ -298,12 +374,11 @@ public class AccessControlHandler implements MiddlewareHandler {
         HeaderMap requestHeaders = exchange.getRequestHeaders();
         HttpMethod httpMethod = resolveMethod(exchange);
         Map<String, Deque<String>> queryParameters = exchange.getQueryParameters();
-        Map<String, Deque<String>> pathParameters = exchange.getPathParameters();
 
         ruleEnginePayload.put("auditInfo", auditInfo); // Jwt info is in this object.
         ruleEnginePayload.put("headers", requestHeaders);
         ruleEnginePayload.put("queryParameters", queryParameters);
-        ruleEnginePayload.put("pathParameters", pathParameters);
+        ruleEnginePayload.put("pathParameters", rulePathParameters(exchange, auditInfo, ruleEnginePayload));
         ruleEnginePayload.put("method", httpMethod.toString());
 
         this.addBodyData(exchange, httpMethod, ruleEnginePayload);
