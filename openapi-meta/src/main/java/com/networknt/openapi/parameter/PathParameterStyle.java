@@ -40,9 +40,13 @@ public enum PathParameterStyle {
 		return style == of(styleStr);
 	}
 
-	/** Split serialized arrays before decoding so an encoded delimiter stays inside its item. */
+	/** Split arrays and exploded matrix fields before decoding their contents. */
 	public Object deserializeRawSegment(HttpServerExchange exchange, Parameter parameter, String segment) {
-		if (StyleParameterDeserializer.getValueType(parameter) == ValueType.ARRAY) {
+		ValueType type = StyleParameterDeserializer.getValueType(parameter);
+		if (this == MATRIX && type == ValueType.OBJECT && parameter.isExplode()) {
+			return MatrixStyleDeserializer.explodedObject(parameter, List.of(segment), PathParameterStyle::decode);
+		}
+		if (type == ValueType.ARRAY) {
 			var items = (List<?>) deserializeSegment(exchange, parameter, segment);
 			return items.stream().map(item -> decode(item.toString())).toList();
 		}
