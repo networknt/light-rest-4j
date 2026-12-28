@@ -41,7 +41,9 @@ public enum PathParameterStyle {
 	/** Parse a matched OpenAPI segment when no handler template supplied a path parameter. */
 	public Object deserializeSegment(HttpServerExchange exchange, Parameter parameter, String segment) {
 		ValueType type = StyleParameterDeserializer.getValueType(parameter);
-		if (type == null || type == ValueType.PRIMITIVE) return segment;
+		if (type == null || type == ValueType.PRIMITIVE) {
+			return this == LABEL && segment.startsWith(".") ? segment.substring(1) : segment;
+		}
 		return deserializer.deserializeValues(exchange, parameter, type, parameter.isExplode(), List.of(segment));
 	}
 
