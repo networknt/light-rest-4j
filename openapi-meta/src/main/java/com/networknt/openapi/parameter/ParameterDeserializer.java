@@ -71,9 +71,8 @@ public interface ParameterDeserializer {
 			try {
 				ValueType type = StyleParameterDeserializer.getValueType(parameter);
 				PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
-				// Undertow can strip matrix fields from the handler's decoded path parameter.
-				boolean explodedMatrix = style == PathParameterStyle.MATRIX && Boolean.TRUE.equals(parameter.isExplode());
-				if (type == ValueType.ARRAY || (type == ValueType.OBJECT && (explodedMatrix || !names.contains(name)))) {
+				// Handler path values have already lost the distinction between commas and %2C.
+				if (type == ValueType.ARRAY || type == ValueType.OBJECT) {
 					if (style != null) {
 						deserializer.attach(exchange, name, style.deserializeRawSegment(exchange, parameter, requestPath.part(i)));
 					}
