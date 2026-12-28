@@ -154,6 +154,19 @@ public class PathParameterDeserializerTest extends ParameterDeserializerTest{
 	}
 
 	@Test
+	void removesOnlyTheTrailingMatrixPlaceholder() {
+		Schema schema = new PojoSchema();
+		schema.setType("string");
+		Parameter parameter = new PoJoParameter(PARAM_NAME, "path", "matrix", false, schema);
+		var exchange = new HttpServerExchange(null);
+		exchange.addPathParam(PARAM_NAME, "");
+		exchange.addPathParam(PARAM_NAME, "a");
+		exchange.addPathParam(PARAM_NAME, " ");
+
+		checkString(exchange, parameter, ",a");
+	}
+
+	@Test
 	void joinsSplitMatrixObjectWithoutRawPath() {
 		Schema schema = new PojoSchema();
 		schema.setType("object");

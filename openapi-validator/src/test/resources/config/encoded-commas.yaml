@@ -57,3 +57,23 @@ paths:
         explode: false
         schema: {type: object, properties: {mode: {type: string}}}
     get: *ok
+  /untyped/{options}:
+    parameters:
+      - name: options
+        in: path
+        required: true
+        style: matrix
+        explode: true
+        schema:
+          required: [role]
+          properties:
+            role: {type: string, enum: [admin]}
+    get: *ok
+  /array/{options}:
+    parameters:
+      - {name: options, in: path, required: true, style: matrix, explode: false, schema: &array {type: array, items: {type: string}}}
+    get: *ok
+  /repeated/{options}:
+    parameters:
+      - {name: options, in: path, required: true, style: matrix, explode: true, schema: *array}
+    get: *ok
