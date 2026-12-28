@@ -2,6 +2,27 @@ openapi: 3.0.3
 info: {title: Cookie validation, version: '1'}
 servers: [{url: /cookies}]
 paths:
+  /content:
+    get:
+      parameters:
+        - name: tenant
+          in: cookie
+          content:
+            application/json:
+              schema: {type: integer}
+        - {name: count, in: cookie, schema: {$ref: '#/components/schemas/Count'}}
+      responses:
+        '200': {description: OK}
+    post:
+      parameters:
+        - name: tenant
+          in: cookie
+          required: true
+          content:
+            application/json:
+              schema: {type: integer}
+      responses:
+        '200': {description: OK}
   /required:
     get:
       parameters:
@@ -40,3 +61,6 @@ paths:
         - {name: Prefs, in: cookie, required: false, schema: {type: string}}
       responses:
         '200': {description: OK}
+components:
+  schemas:
+    Count: {type: integer, minimum: 2}

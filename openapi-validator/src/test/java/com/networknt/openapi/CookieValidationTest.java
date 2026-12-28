@@ -45,6 +45,11 @@ class CookieValidationTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
+            GET  | content   | tenant=42                           |      | accepted
+            GET  | content   | tenant=42; count=1                  |      | ERR11004
+            POST | content   | tenant=42                           |      | accepted
+            POST | content   |                                     |      | ERR11017
+            POST | content   |                                     | 42   | ERR11017
             GET  | required  | tenant=blue                         |      | accepted
             GET  | required  | tenant=red                          | blue | ERR11004
             GET  | required  |                                     |      | ERR11017
