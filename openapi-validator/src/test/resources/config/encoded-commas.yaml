@@ -40,3 +40,20 @@ paths:
       - {name: options, in: path, required: true, style: matrix, explode: false, schema: *object}
     get: *ok
     post: *ok
+  /scalar/{code}:
+    parameters:
+      - name: code
+        in: path
+        required: true
+        style: matrix
+        schema: {type: string, enum: ['a,b', 'a+b;c%2C', ',a,,b,', '']}
+    get: *ok
+  /optional-fields/{options}:
+    parameters:
+      - name: options
+        in: path
+        required: true
+        style: matrix
+        explode: false
+        schema: {type: object, properties: {mode: {type: string}}}
+    get: *ok

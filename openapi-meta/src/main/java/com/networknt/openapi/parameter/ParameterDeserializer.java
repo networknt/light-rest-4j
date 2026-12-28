@@ -71,11 +71,11 @@ public interface ParameterDeserializer {
 			try {
 				ValueType type = StyleParameterDeserializer.getValueType(parameter);
 				PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
-				// Handler path values have already lost the distinction between commas and %2C.
-				if (type == ValueType.ARRAY || type == ValueType.OBJECT) {
-					if (style != null) {
-						deserializer.attach(exchange, name, style.deserializeRawSegment(exchange, parameter, requestPath.part(i)));
-					}
+				// Undertow splits matrix values at commas on HTTP/1.1, losing the original boundaries.
+				if (type == ValueType.ARRAY || type == ValueType.OBJECT || style == PathParameterStyle.MATRIX) {
+					if (style == null) continue;
+					Object value = style.deserializeRawSegment(exchange, parameter, requestPath.part(i));
+					if (value != null) deserializer.attach(exchange, name, value);
 				} else {
 					deserializer.deserialize(exchange, parameter, names);
 				}
