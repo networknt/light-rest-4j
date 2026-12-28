@@ -8,6 +8,7 @@ import com.networknt.openapi.NormalisedPath;
 import com.networknt.openapi.OpenApiOperation;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.util.AttachmentKey;
+import org.slf4j.LoggerFactory;
 
 public interface ParameterDeserializer {
 	static Set<String> getCandidateQueryParams(HttpServerExchange exchange){
@@ -49,7 +50,11 @@ public interface ParameterDeserializer {
 				}
 			};
 			for (Parameter parameter : group) {
-				type.getDeserializer().deserialize(exchange, parameter, candidates);
+				try {
+					type.getDeserializer().deserialize(exchange, parameter, candidates);
+				} catch (RuntimeException e) {
+					logFailure(type, parameter.getName(), e);
+				}
 			}
 		}
 	}
@@ -63,18 +68,27 @@ public interface ParameterDeserializer {
 			String name = template.paramName(i);
 			Parameter parameter = parameters.path(name);
 			if (parameter == null) continue;
-			ValueType type = StyleParameterDeserializer.getValueType(parameter);
-			PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
-			// Undertow can strip matrix fields from the handler's decoded path parameter.
-			boolean explodedMatrix = style == PathParameterStyle.MATRIX && Boolean.TRUE.equals(parameter.isExplode());
-			if (type == ValueType.ARRAY || (type == ValueType.OBJECT && (explodedMatrix || !names.contains(name)))) {
-				if (style != null) {
-					deserializer.attach(exchange, name, style.deserializeRawSegment(exchange, parameter, requestPath.part(i)));
+			try {
+				ValueType type = StyleParameterDeserializer.getValueType(parameter);
+				PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
+				// Undertow can strip matrix fields from the handler's decoded path parameter.
+				boolean explodedMatrix = style == PathParameterStyle.MATRIX && Boolean.TRUE.equals(parameter.isExplode());
+				if (type == ValueType.ARRAY || (type == ValueType.OBJECT && (explodedMatrix || !names.contains(name)))) {
+					if (style != null) {
+						deserializer.attach(exchange, name, style.deserializeRawSegment(exchange, parameter, requestPath.part(i)));
+					}
+				} else {
+					deserializer.deserialize(exchange, parameter, names);
 				}
-			} else {
-				deserializer.deserialize(exchange, parameter, names);
+			} catch (RuntimeException e) {
+				logFailure(ParameterType.PATH, name, e);
 			}
 		}
+	}
+
+	private static void logFailure(ParameterType type, String name, RuntimeException error) {
+		LoggerFactory.getLogger(ParameterDeserializer.class)
+				.error("Failed to deserialize {} parameter {}", type, name, error);
 	}
 
 	default boolean isApplicable(HttpServerExchange exchange, Parameter parameter, Set<String> candidateParams) {
