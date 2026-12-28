@@ -1,4 +1,6 @@
-# service.yml
+expect-100-continue.enabled: true
+expect-100-continue.inPlacePathPrefixes: ["/injected/"]
+expect-100-continue.ignoredPathPrefixes: []
 request-injection.appliedBodyInjectionPathPrefixes: ["/injected/"]
 service.singletons:
   - com.networknt.handler.RequestInterceptor:
@@ -41,6 +43,8 @@ access-control.skipPathPrefixes:
   - /health
 
 rule.endpointRules:
+  /injected/body@delete:
+    req-acc: [body]
   /injected/role@post:
     req-acc: [role]
   /injected/body@post:
