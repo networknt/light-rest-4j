@@ -5,6 +5,8 @@ multipleSpec: ${openapi-handler.multipleSpec:false}
 # When the OpenApiHandler is used in a shared gateway and some backend APIs have no specifications deployed on the gateway, the handler will return
 # an invalid request path error to the client. To allow the call to pass through the OpenApiHandler and route to the backend APIs, you can set this
 # flag to true. In this mode, the handler will only add the endpoint specification to the auditInfo if it can find it. Otherwise, it will pass through.
+# AccessControlHandler still denies unresolved endpoints (403), even with defaultDeny: false.
+# For routes authorized separately, add only the intended paths to access-control.skipPathPrefixes.
 ignoreInvalidPath: ${openapi-handler.ignoreInvalidPath:false}
 # Path to spec mapping. One or more base paths can map to the same specifications. The key is the base path and the value is the specification name.
 # If users want to use multiple specification files in the same instance, each specification must have a unique base path and it must be set as key.

@@ -10,7 +10,7 @@
     },
     "ignoreInvalidPath" : {
       "type" : "boolean",
-      "description" : "When the OpenApiHandler is used in a shared gateway and some backend APIs have no specifications deployed on the gateway, the handler will return\nan invalid request path error to the client. To allow the call to pass through the OpenApiHandler and route to the backend APIs, you can set this\nflag to true. In this mode, the handler will only add the endpoint specification to the auditInfo if it can find it. Otherwise, it will pass through.",
+      "description" : "When the OpenApiHandler is used in a shared gateway and some backend APIs have no specifications deployed on the gateway, the handler will return\nan invalid request path error to the client. To allow the call to pass through the OpenApiHandler and route to the backend APIs, you can set this\nflag to true. In this mode, the handler will only add the endpoint specification to the auditInfo if it can find it. Otherwise, it will pass through.\nAccessControlHandler still denies unresolved endpoints (403), even with defaultDeny: false.\nFor routes authorized separately, add only the intended paths to access-control.skipPathPrefixes.",
       "default" : false
     },
     "pathSpecMapping" : {

@@ -1,0 +1,24 @@
+openapi: 3.0.0
+info: {title: Gateway access test, version: '1.0'}
+servers:
+  - url: http://localhost/
+paths:
+  /injected/role:
+    post:
+      responses:
+        '200': {description: OK}
+  /injected/body:
+    delete:
+      responses:
+        '200': {description: OK}
+    post:
+      responses:
+        '200': {description: OK}
+  /plain/role:
+    post:
+      responses:
+        '200': {description: OK}
+  /plain/body:
+    post:
+      responses:
+        '200': {description: OK}
