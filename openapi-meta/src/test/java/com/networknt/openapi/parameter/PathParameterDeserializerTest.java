@@ -236,7 +236,7 @@ public class PathParameterDeserializerTest extends ParameterDeserializerTest{
 		// so, we use requestURI which has the original request path
 		exchange.setRequestURI(";role=admin;firstName=Alex");
 
-		checkMap(exchange, parameter, 3);
+		checkMap(exchange, parameter, 2);
 	}
 
 	@Test

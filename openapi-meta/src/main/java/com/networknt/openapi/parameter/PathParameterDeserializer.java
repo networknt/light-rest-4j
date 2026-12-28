@@ -127,7 +127,12 @@ class MatrixStyleDeserializer implements PathStyleDeserializer {
 				Schema schema = parameter.getSchema();
 				String requestURI = exchange.getRequestURI();
 
-				schema.getProperties().keySet().forEach(k->valueMap.put(k, getValue(k, requestURI)));
+				for (String property : schema.getProperties().keySet()) {
+					String value = getValue(property, requestURI);
+					if (value != null) {
+						valueMap.put(property, value);
+					}
+				}
 			}
 
 			return valueMap;
@@ -139,24 +144,15 @@ class MatrixStyleDeserializer implements PathStyleDeserializer {
 	private String getValue(String prop, String uri) {
 		String key = String.format(";%s=", prop);
 
-		if (StringUtils.containsIgnoreCase(uri,  key)) {
-			String value = uri.substring(uri.indexOf(key) + key.length());
-			int nextSemiColon = value.indexOf(Delimiters.SEMICOLON);
-			int nextSlash = value.indexOf(Delimiters.SLASH);
-			int end = Math.min(nextSemiColon, nextSlash);
+		int index = uri.indexOf(key);
+		if (index < 0) return null;
 
-			if (nextSemiColon>=0 && nextSlash>=0) {
-				value = value.substring(0, end);
-			}else if (nextSemiColon>=0) {
-				value = value.substring(0, nextSemiColon);
-			}else if (nextSlash>=0) {
-				value = value.substring(0, nextSlash);
-			}
-
-			return value;
+		int start = index + key.length();
+		int end = start;
+		while (end < uri.length() && uri.charAt(end) != ';' && uri.charAt(end) != '/') {
+			end++;
 		}
-
-		return StringUtils.EMPTY;
+		return uri.substring(start, end);
 	}
 
 	@Override
