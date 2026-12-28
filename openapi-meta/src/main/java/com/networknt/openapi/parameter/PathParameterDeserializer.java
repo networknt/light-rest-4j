@@ -130,10 +130,11 @@ class MatrixStyleDeserializer implements PathStyleDeserializer {
 	private static String joinMatrixValues(Collection<String> values) {
 		if (values.size() == 1) return values.iterator().next();
 		var parts = new ArrayList<>(values);
-		// Handler templates can add a blank placeholder at either end.
-		if (!parts.isEmpty() && StringUtils.isBlank(parts.get(0))) parts.remove(0);
+		// Without the raw segment a blank item is indistinguishable from a template
+		// placeholder. Remove at most one, preferring the end used by Handler.start.
 		int last = parts.size() - 1;
 		if (last >= 0 && StringUtils.isBlank(parts.get(last))) parts.remove(last);
+		else if (!parts.isEmpty() && StringUtils.isBlank(parts.get(0))) parts.remove(0);
 		return String.join(Delimiters.COMMA, parts);
 	}
 

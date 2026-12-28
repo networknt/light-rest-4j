@@ -42,7 +42,9 @@ class EncodedCommaTest {
                 return;
             }
             Object parsed = query.isEmpty() ? path.get("options") : query.values().iterator().next();
-            if (parsed instanceof Map<?, ?> object) {
+            if (parsed instanceof Map<?, ?> fields && fields.containsKey("role")) {
+                exchange.getResponseSender().send("role=" + fields.get("role"));
+            } else if (parsed instanceof Map<?, ?> object) {
                 exchange.getResponseSender().send(object.get("mode") + "/" + object.get("a,b"));
             } else if (parsed instanceof List<?> items) {
                 exchange.getResponseSender().send(items.stream().map(Object::toString).collect(Collectors.joining("/")));
@@ -79,6 +81,19 @@ class EncodedCommaTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
+            untyped/;role=admin                  | role=admin
+            untyped/;role=guest                  | ERR11004
+            untyped/;wrong=admin                 | ERR11004
+            scalar/junk;code=a,b                 | ERR11004
+            matrix/junk;options=mode,red         | ERR11004
+            array/;options=a,b                   | a/b
+            array/;x=y;%6Fptions=a%2Cb,c;z=d     | a,b/c
+            array/;optoins=a,b                   | ERR11004
+            array/other                          | ERR11004
+            repeated/;options=a,b;options=c      | a,b/c
+            repeated/;x=y;%6Fptions=a;options=b  | a/b
+            repeated/;wrong=a;wrong=b            | ERR11004
+            repeated/junk;options=a              | ERR11004
             scalar/;code=a,b                     | code=a,b
             scalar/;code=a%2Cb                   | code=a,b
             scalar/;code=,a,,b,                  | code=,a,,b,
