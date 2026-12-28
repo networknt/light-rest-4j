@@ -1,9 +1,12 @@
 package com.networknt.openapi.parameter;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
+import com.networknt.oas.model.Parameter;
 import com.networknt.utility.StringUtils;
+import io.undertow.server.HttpServerExchange;
 
 public enum PathParameterStyle {
 	SIMPLE(new SimpleStyleDeserializer()),
@@ -11,9 +14,9 @@ public enum PathParameterStyle {
 	MATRIX(new MatrixStyleDeserializer());
 
 	private static Map<String, PathParameterStyle> lookup = new HashMap<>();
-	private final StyleParameterDeserializer deserializer;
+	private final PathStyleDeserializer deserializer;
 
-	private PathParameterStyle(StyleParameterDeserializer deserializer) {
+	private PathParameterStyle(PathStyleDeserializer deserializer) {
 		this.deserializer = deserializer;
 	}
 
@@ -33,6 +36,13 @@ public enum PathParameterStyle {
 
 	public static boolean is(String styleStr, PathParameterStyle style) {
 		return style == of(styleStr);
+	}
+
+	/** Parse a matched OpenAPI segment when no handler template supplied a path parameter. */
+	public Object deserializeSegment(HttpServerExchange exchange, Parameter parameter, String segment) {
+		ValueType type = StyleParameterDeserializer.getValueType(parameter);
+		if (type == null || type == ValueType.PRIMITIVE) return segment;
+		return deserializer.deserializeValues(exchange, parameter, type, parameter.isExplode(), List.of(segment));
 	}
 
 	public StyleParameterDeserializer getDeserializer() {

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Before upgrading**, check clients that call routes with multiple path parameters. Request validation now continues after a valid parameter and returns HTTP 400 (`ERR11004`) if a later value violates its schema. Previously, those requests could pass validation. See [#477](https://github.com/networknt/light-rest-4j/issues/477).
+- **Before upgrading**, check clients that call routes with multiple path parameters. Request validation now continues after a valid parameter and returns HTTP 400 (`ERR11004`) if a later value violates its schema. Previously, those requests could pass validation. Path parameter names are case-sensitive. Literal `+` characters are preserved, and array and object values can be validated from the matched OpenAPI path even without a handler template. See [#477](https://github.com/networknt/light-rest-4j/issues/477).
 
 - **Before upgrading**, check clients that send OpenAPI cookies. Request validation now reads ordinary cookies from the `Cookie` header. A separate header with the same name no longer satisfies a required cookie. Invalid optional cookies now return HTTP 400, including malformed numbers and booleans. Path-level cookies, including arrays and objects, are parsed and validated unless the operation replaces the same case-sensitive cookie name. See [#476](https://github.com/networknt/light-rest-4j/issues/476).
 

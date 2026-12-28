@@ -21,6 +21,7 @@ import static java.util.Objects.requireNonNull;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 import tools.jackson.databind.JsonNode;
@@ -40,6 +41,7 @@ import com.networknt.oas.model.impl.RequestBodyImpl;
 import com.networknt.oas.model.impl.SchemaImpl;
 import com.networknt.openapi.parameter.EffectiveParameters;
 import com.networknt.openapi.parameter.ParameterType;
+import com.networknt.openapi.parameter.PathParameterStyle;
 import com.networknt.status.Status;
 import com.networknt.utility.StringUtils;
 
@@ -180,23 +182,27 @@ public class RequestValidator {
             }
 
             final String paramName = openApiOperation.getPathString().paramName(i);
-            final Optional<Parameter> parameter = result.getSkippedParameters()
-                    .stream()
-                    .filter(p -> p.getName().equalsIgnoreCase(paramName))
-                    .findFirst();
+            Parameter parameter = result.getSkippedParameters().stream()
+                    .filter(p -> paramName.equals(p.getName()))
+                    .findFirst().orElse(null);
+            if (parameter == null) continue;
 
-            if (parameter.isPresent()) {
-	            String paramValue = requestPath.part(i); // If it can't be UTF-8 decoded, use directly.
-	            try {
-	                paramValue = URLDecoder.decode(requestPath.part(i), "UTF-8");
-	            } catch (Exception e) {
-	                logger.info("Path parameter cannot be decoded, it will be used directly");
-	            }
+            var schema = (SchemaImpl) parameter.getSchema();
+            if (schema == null || !Overlay.isPresent(schema)) continue;
 
-                Status status = schemaValidator.validate(new StringNode(paramValue),
-                        Overlay.toJson((SchemaImpl) parameter.get().getSchema()), paramName);
-                if (status != null) return status;
+            String segment = requestPath.part(i);
+            try {
+                // URLDecoder uses form semantics, but a literal plus is data in a path.
+                segment = URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException e) {
+                logger.info("Path parameter cannot be decoded, it will be used directly");
             }
+
+            PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
+            Object value = style == null ? segment : style.deserializeSegment(exchange, parameter, segment);
+            JsonNode node = Config.getInstance().getMapper().valueToTree(value);
+            Status status = schemaValidator.validate(node, Overlay.toJson(schema), paramName);
+            if (status != null) return status;
         }
         return null;
     }
