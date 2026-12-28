@@ -298,7 +298,7 @@ public class OpenApiHandler implements MiddlewareHandler {
             }
             final OpenApiOperation openApiOperation = new OpenApiOperation(openApiPathString, path, httpMethod, operation);
             try {
-                ParameterDeserializer.deserialize(exchange, openApiOperation);
+                ParameterDeserializer.deserialize(exchange, openApiOperation, requestPath);
             } catch (Throwable t) {
                 logger.error(t.getMessage(), t);
             }

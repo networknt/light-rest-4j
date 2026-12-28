@@ -4,6 +4,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 import com.networknt.oas.model.Parameter;
+import com.networknt.openapi.NormalisedPath;
 import com.networknt.openapi.OpenApiOperation;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.util.AttachmentKey;
@@ -23,37 +24,55 @@ public interface ParameterDeserializer {
 		return candidateQueryParams;
 	}
 
-	static void deserialize(HttpServerExchange exchange, OpenApiOperation openApiOperation) {
-		Set<String> candidateQueryParams = getCandidateQueryParams(exchange);
-		Set<String> candidatePathParams = exchange.getPathParameters().keySet();
-		Set<String> candidateHeaderParams = exchange.getRequestHeaders().getHeaderNames().stream().map(name->name.toString()).collect(Collectors.toSet());
-		Set<String> candidateCookieParams = new HashSet<>();
-		exchange.requestCookies().forEach(cookie -> candidateCookieParams.add(cookie.getName()));
+	static void deserialize(HttpServerExchange exchange, OpenApiOperation operation) {
+		deserialize(exchange, operation, null);
+	}
 
-		openApiOperation.getOperation().getParameters().forEach(p->{
-			ParameterType type = ParameterType.of(p.getIn());
-
-			if (null!=type) {
-				ParameterDeserializer deserializer = type.getDeserializer();
-
-				switch(type){
-				case QUERY:
-					deserializer.deserialize(exchange, p, candidateQueryParams);
-					break;
-				case PATH:
-					deserializer.deserialize(exchange, p, candidatePathParams);
-					break;
-				case HEADER:
-					deserializer.deserialize(exchange, p, candidateHeaderParams);
-					break;
-				}
+	static void deserialize(HttpServerExchange exchange, OpenApiOperation operation, NormalisedPath requestPath) {
+		var parameters = EffectiveParameters.resolve(exchange, operation);
+		for (ParameterType type : ParameterType.values()) {
+			var group = parameters.ofType(type);
+			if (group.isEmpty()) continue;
+			if (type == ParameterType.PATH && requestPath != null) {
+				deserializePath(exchange, operation.getPathString(), requestPath, parameters);
+				continue;
 			}
-		});
+			Set<String> candidates = switch (type) {
+				case QUERY -> getCandidateQueryParams(exchange);
+				case PATH -> exchange.getPathParameters().keySet();
+				case HEADER -> exchange.getRequestHeaders().getHeaderNames().stream()
+						.map(Object::toString).collect(Collectors.toSet());
+				case COOKIE -> {
+					Set<String> names = new HashSet<>();
+					exchange.requestCookies().forEach(cookie -> names.add(cookie.getName()));
+					yield names;
+				}
+			};
+			for (Parameter parameter : group) {
+				type.getDeserializer().deserialize(exchange, parameter, candidates);
+			}
+		}
+	}
 
-		if (!candidateCookieParams.isEmpty()) {
-			var deserializer = ParameterType.COOKIE.getDeserializer();
-			for (Parameter cookie : EffectiveParameters.cookies(openApiOperation)) {
-				deserializer.deserialize(exchange, cookie, candidateCookieParams);
+	private static void deserializePath(HttpServerExchange exchange, NormalisedPath template,
+			NormalisedPath requestPath, EffectiveParameters parameters) {
+		var deserializer = ParameterType.PATH.getDeserializer();
+		var names = exchange.getPathParameters().keySet();
+		for (int i = 0; i < template.parts().size(); i++) {
+			if (!template.isParam(i)) continue;
+			String name = template.paramName(i);
+			Parameter parameter = parameters.path(name);
+			if (parameter == null) continue;
+			ValueType type = StyleParameterDeserializer.getValueType(parameter);
+			PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
+			// Undertow can strip matrix fields from the handler's decoded path parameter.
+			boolean explodedMatrix = style == PathParameterStyle.MATRIX && Boolean.TRUE.equals(parameter.isExplode());
+			if (type == ValueType.ARRAY || (type == ValueType.OBJECT && (explodedMatrix || !names.contains(name)))) {
+				if (style != null) {
+					deserializer.attach(exchange, name, style.deserializeRawSegment(exchange, parameter, requestPath.part(i)));
+				}
+			} else {
+				deserializer.deserialize(exchange, parameter, names);
 			}
 		}
 	}

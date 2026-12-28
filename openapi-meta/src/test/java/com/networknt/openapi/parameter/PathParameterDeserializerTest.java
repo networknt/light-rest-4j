@@ -230,13 +230,10 @@ public class PathParameterDeserializerTest extends ParameterDeserializerTest{
 
 		HttpServerExchange exchange = new HttpServerExchange(null);
 
-		exchange.addPathParam(PARAM_NAME, "");
+		exchange.addPathParam(PARAM_NAME, ";role=admin;firstName=Alex");
+		exchange.setRequestURI("/other/;role=guest");
 
-		// we cannot rely on the parsing result at call in this scenario
-		// so, we use requestURI which has the original request path
-		exchange.setRequestURI(";role=admin;firstName=Alex");
-
-		checkMap(exchange, parameter, 3);
+		checkMap(exchange, parameter, 2);
 	}
 
 	@Test

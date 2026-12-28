@@ -1,0 +1,155 @@
+openapi: 3.0.3
+info: {title: Parameter inheritance, version: '1'}
+servers: [{url: /api}]
+paths:
+  /users/{user}/orders/{order}:
+    parameters:
+      - {in: path, name: user, required: true, schema: {type: string, enum: [alice]}}
+      - {in: path, name: order, required: true, schema: {type: string, enum: [first]}}
+      - {$ref: '#/components/parameters/Region'}
+    get:
+      responses:
+        '200': {description: OK}
+    post:
+      parameters:
+        - {in: path, name: order, required: true, schema: {type: string, enum: [new]}}
+        - {in: query, name: region, required: false, schema: {type: string, enum: [south]}}
+      responses:
+        '200': {description: OK}
+    delete:
+      parameters:
+        - {in: header, name: region, schema: {type: string}}
+        - {in: query, name: Region, schema: {type: string}}
+      responses:
+        '200': {description: OK}
+  /pages/{page}:
+    parameters:
+      - {in: path, name: page, required: true, schema: {type: integer, minimum: 1}}
+      - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 50}}
+      - {in: query, name: tag, explode: true, schema: {type: array, items: {type: string, enum: [one, two]}}}
+    get:
+      responses:
+        '200': {description: OK}
+  /pair/{left}/and/{right}:
+    parameters:
+      - name: left
+        in: path
+        required: true
+        style: matrix
+        explode: true
+        schema:
+          type: object
+          required: [mode]
+          properties:
+            mode: {type: string, enum: [light, 'dark blue', 'a+b', 'a;b', 'a%20b']}
+    get:
+      parameters:
+        - name: right
+          in: path
+          required: true
+          style: matrix
+          explode: true
+          schema:
+            type: object
+            required: [mode]
+            properties:
+              mode: {type: string}
+      responses:
+        '200': {description: OK}
+  /items/{options}:
+    parameters:
+      - name: options
+        in: path
+        required: true
+        style: matrix
+        explode: true
+        schema:
+          type: object
+          required: [mode]
+          properties:
+            mode: {type: string}
+            size: {type: integer}
+    get:
+      responses:
+        '200': {description: OK}
+  /objects:
+    parameters:
+      - name: filter
+        in: query
+        style: form
+        explode: true
+        schema: &filterSchema
+          type: object
+          required: [mode]
+          properties:
+            mode: {type: string}
+            color: {type: string, minLength: 1}
+    get:
+      responses:
+        '200': {description: OK}
+    post:
+      parameters:
+        - name: filter
+          in: query
+          style: deepObject
+          explode: true
+          schema: *filterSchema
+      responses:
+        '200': {description: OK}
+  /filters:
+    parameters:
+      - name: colors
+        in: query
+        explode: false
+        required: true
+        schema: {type: array, minItems: 2, items: {type: string}}
+      - name: filter
+        in: query
+        explode: false
+        schema: {type: object, required: [mode], properties: {mode: {type: string, enum: [light]}}}
+      - name: X-List
+        in: header
+        schema: {type: array, minItems: 2, items: {type: string}}
+    get:
+      responses:
+        '200': {description: OK}
+    post:
+      parameters:
+        - {in: query, name: colors, schema: {type: string, enum: [one]}}
+        - {in: header, name: x-list, schema: {type: string, enum: [single]}}
+      responses:
+        '200': {description: OK}
+  /content:
+    parameters:
+      - {in: query, name: payload, required: true, content: {application/json: {schema: {type: integer}}}}
+      - {in: header, name: X-Data, required: true, content: {application/json: {schema: {type: integer}}}}
+    get:
+      parameters:
+        - {in: query, name: other, schema: {type: string, enum: [ok]}}
+      responses:
+        '200': {description: OK}
+    post:
+      parameters:
+        - {in: query, name: payload, content: {application/json: {schema: {type: integer}}}}
+        - {in: header, name: X-Data, content: {application/json: {schema: {type: integer}}}}
+      responses:
+        '200': {description: OK}
+  /arrays/{tags}:
+    parameters:
+      - name: tags
+        in: path
+        required: true
+        schema: {type: array, minItems: 2, maxItems: 2, items: {type: string}}
+    get:
+      responses:
+        '200': {description: OK}
+    post:
+      responses:
+        '200': {description: OK}
+components:
+  parameters:
+    Region:
+      name: region
+      in: query
+      required: true
+      schema: {type: string, enum: [north]}
