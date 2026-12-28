@@ -96,6 +96,18 @@ paths:
           schema: *filterSchema
       responses:
         '200': {description: OK}
+  /brackets:
+    parameters:
+      - {in: query, name: colors, style: form, explode: false, schema: &strings {type: array, minItems: 2, items: {type: string}}}
+      - {in: query, name: spaces, style: spaceDelimited, explode: false, schema: *strings}
+      - {in: query, name: pipes, style: pipeDelimited, explode: false, schema: *strings}
+      - {in: query, name: filter, style: form, explode: false, schema: {type: object, properties: {mode: {type: string}}}}
+      - {in: query, name: labels, style: form, explode: false, schema: *strings}
+      - {in: header, name: X-List, required: true, schema: *strings}
+      - {in: cookie, name: tags, required: true, explode: false, schema: *strings}
+    get:
+      responses:
+        '200': {description: OK}
   /filters:
     parameters:
       - name: colors

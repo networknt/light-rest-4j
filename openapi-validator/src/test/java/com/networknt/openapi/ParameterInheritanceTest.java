@@ -1,8 +1,13 @@
 package com.networknt.openapi;
 
+import com.networknt.oas.model.Parameter;
+import com.networknt.oas.model.Path;
+import com.networknt.openapi.parameter.ParameterDeserializer;
 import io.undertow.Handlers;
 import io.undertow.Undertow;
+import io.undertow.server.HttpServerExchange;
 import io.undertow.util.PathTemplateMatch;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,9 +19,12 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class ParameterInheritanceTest {
     private static OpenApiRouting previous;
@@ -34,6 +42,11 @@ class ParameterInheritanceTest {
             var query = OpenApiHandler.getQueryParameters(exchange, true);
             var path = OpenApiHandler.getPathParameters(exchange, true);
             var headers = OpenApiHandler.getHeaderParameters(exchange, true);
+            if (exchange.getRequestPath().equals("/api/brackets")) {
+                var cookies = OpenApiHandler.getCookieParameters(exchange, true);
+                exchange.getResponseSender().send(query + "|" + headers.get("X-List") + "|" + cookies.get("tags"));
+                return;
+            }
             if (path.get("options") instanceof Map<?, ?> options) {
                 exchange.getResponseSender().send("accepted|" + options.get("mode") + "|" + options.get("size"));
                 return;
@@ -65,6 +78,36 @@ class ParameterInheritanceTest {
         if (client != null) client.close();
         if (server != null) server.stop();
         OpenApiHandler.publishRouting(previous);
+    }
+
+    @Test
+    void parserFailureDoesNotSkipTheNextQueryParameter() {
+        var broken = mock(Parameter.class);
+        when(broken.getName()).thenReturn("broken");
+        when(broken.getIn()).thenReturn("query");
+        when(broken.getStyle()).thenThrow(new IllegalStateException("test parser failure"));
+        var filters = OpenApiHandler.getHelper("/api/filters").openApi3.getPath("/filters");
+        var path = mock(Path.class);
+        when(path.getParameters()).thenReturn(List.of(broken, filters.getParameters().stream()
+                .filter(parameter -> "colors".equals(parameter.getName())).findFirst().orElseThrow()));
+        var operation = new OpenApiOperation(new ApiNormalisedPath("/filters", ""), path, "get", filters.getOperation("get"));
+        var exchange = new HttpServerExchange(null);
+        exchange.addQueryParam("broken", "ignored");
+        exchange.addQueryParam("colors", "red,blue");
+
+        ParameterDeserializer.deserialize(exchange, operation);
+        assertEquals(List.of("red", "blue"), OpenApiHandler.getQueryParameters(exchange, true).get("colors"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"colors,0", "spaces,0", "pipes,0", "filter,mode"})
+    void bracketedKeysDoNotInterruptOtherParameters(String name, String index) throws Exception {
+        var uri = base.resolve("brackets?" + name + "%5B" + index + "%5D=red&labels=a,b");
+        var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5))
+                .header("X-List", "c,d").header("Cookie", "tags=e,f").build();
+        var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode(), response.body());
+        assertEquals("{labels=[a, b]}|[c, d]|[e, f]", response.body());
     }
 
     @ParameterizedTest
@@ -108,6 +151,8 @@ class ParameterInheritanceTest {
             POST   | objects?filter%5Bmode%5D=light           |        |        | accepted
             POST   | objects?filter%5Bcolor%5D=blue           |        |        | ERR11004
             POST   | objects?filter%5Bmode%5D=light&filter%5Bcolor%5D= | | | ERR11004
+            GET    | filters?colors%5B0%5D=red                 |        |        | ERR11000
+            GET    | filters?colors%5B0%5D=x&colors=red,blue  |        |        | accepted
             GET    | filters?colors=red,blue&filter=mode,light | X-List | a,b    | parsed
             GET    | filters?colors=red                       |        |        | ERR11004
             GET    | filters?colors=red,blue&filter=mode,dark |        |        | ERR11004

@@ -1,6 +1,10 @@
 package com.networknt.openapi.parameter;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import com.networknt.oas.model.Parameter;
 import com.networknt.oas.model.Schema;
@@ -9,6 +13,19 @@ import com.networknt.openapi.OpenApiHandler;
 import io.undertow.server.HttpServerExchange;
 
 public class QueryParameterDeserializerTest extends ParameterDeserializerTest{
+	@ParameterizedTest
+	@CsvSource({"form,array", "form,object", "spaceDelimited,array", "pipeDelimited,array"})
+	void bracketedKeyDoesNotMatchNonExplodedParameter(String style, String type) {
+		Schema schema = new PojoSchema();
+		schema.setType(type);
+		Parameter parameter = new PoJoParameter(PARAM_NAME, "query", style, false, schema);
+		var exchange = new HttpServerExchange(null);
+		exchange.addQueryParam(PARAM_NAME + "[0]", "red");
+
+		var candidates = ParameterDeserializer.getCandidateQueryParams(exchange);
+		assertFalse(ParameterType.QUERY.getDeserializer().isApplicable(exchange, parameter, candidates));
+	}
+
 	@Test
 	public void test_form_array() {
 		Schema schema = new PojoSchema();
