@@ -2,6 +2,7 @@ package com.networknt.openapi;
 
 import io.undertow.Handlers;
 import io.undertow.Undertow;
+import io.undertow.UndertowOptions;
 import io.undertow.util.PathTemplateMatch;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -24,10 +25,11 @@ class EncodedCommaTest {
     private static OpenApiRouting previous;
     private static Undertow server;
     private static HttpClient client;
+    private static HttpClient http2;
     private static URI base;
 
     @BeforeAll
-    static void start() {
+    static void start() throws Exception {
         previous = OpenApiHandler.routingSnapshot();
         var metadata = new OpenApiHandler("openapi-handler-commas");
         var validator = new ValidatorHandler();
@@ -35,6 +37,10 @@ class EncodedCommaTest {
         validator.setNext(exchange -> {
             var query = OpenApiHandler.getQueryParameters(exchange, true);
             var path = OpenApiHandler.getPathParameters(exchange, true);
+            if (path.containsKey("code")) {
+                exchange.getResponseSender().send("code=" + path.get("code"));
+                return;
+            }
             Object parsed = query.isEmpty() ? path.get("options") : query.values().iterator().next();
             if (parsed instanceof Map<?, ?> object) {
                 exchange.getResponseSender().send(object.get("mode") + "/" + object.get("a,b"));
@@ -51,18 +57,60 @@ class EncodedCommaTest {
             metadata.handleRequest(exchange);
         }).setFallbackHandler(metadata).setInvalidMethodHandler(metadata);
         server = Undertow.builder().addHttpListener(0, "127.0.0.1").setIoThreads(1).setWorkerThreads(2)
+                .setServerOption(UndertowOptions.ENABLE_HTTP2, true)
                 .setHandler(routes).build();
         server.start();
         int port = ((InetSocketAddress) server.getListenerInfo().get(0).getAddress()).getPort();
         base = URI.create("http://127.0.0.1:" + port + "/api/");
         client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+        // Complete the h2c upgrade before sending matrix fields on an HTTP/2 stream.
+        http2 = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).build();
+        var upgrade = HttpRequest.newBuilder(base.resolve("simple/mode,light")).timeout(Duration.ofSeconds(5)).build();
+        assertEquals(HttpClient.Version.HTTP_2, http2.send(upgrade, HttpResponse.BodyHandlers.discarding()).version());
     }
 
     @AfterAll
     static void stop() {
+        if (http2 != null) http2.close();
         if (client != null) client.close();
         if (server != null) server.stop();
         OpenApiHandler.publishRouting(previous);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            scalar/;code=a,b                     | code=a,b
+            scalar/;code=a%2Cb                   | code=a,b
+            scalar/;code=,a,,b,                  | code=,a,,b,
+            scalar/;other=x;%63ode=a+b%3Bc%252C  | code=a+b;c%2C
+            scalar/;code                         | code=
+            scalar/;code=                        | code=
+            scalar/;code=ab                      | ERR11004
+            scalar/;wrong=a,b                    | ERR11004
+            matrix/;options=mode,light           | light/null
+            matrix/;options=mode,a%2Cb           | a,b/null
+            optional-fields/;options=mode,light  | light/null
+            optional-fields/;options             | null/null
+            optional-fields/;options=            | null/null
+            optional-fields/;optoins=mode,red    | ERR11004
+            optional-fields/other                | ERR11004
+            """)
+    void matrixValuesAgreeAcrossProtocols(String target, String expected) {
+        var request = HttpRequest.newBuilder(base.resolve(target)).timeout(Duration.ofSeconds(5)).build();
+        assertAll(() -> checkResponse(client, request, expected), () -> checkResponse(http2, request, expected));
+    }
+
+    private static void checkResponse(HttpClient transport, HttpRequest request, String expected) throws Exception {
+        var response = transport.send(request, HttpResponse.BodyHandlers.ofString());
+        String detail = transport.version() + " " + request.method() + " " + request.uri() + " " + response.body();
+        assertEquals(transport.version(), response.version(), detail);
+        if (expected.equals("ERR11004")) {
+            assertEquals(400, response.statusCode(), detail);
+            assertTrue(response.body().contains(expected), detail);
+        } else {
+            assertEquals(200, response.statusCode(), detail);
+            assertEquals(expected, response.body(), detail);
+        }
     }
 
     @ParameterizedTest
@@ -99,15 +147,7 @@ class EncodedCommaTest {
         for (String method : List.of("GET", "POST")) {
             var request = HttpRequest.newBuilder(base.resolve(target)).timeout(Duration.ofSeconds(5))
                     .method(method, HttpRequest.BodyPublishers.noBody()).build();
-            var response = client.send(request, HttpResponse.BodyHandlers.ofString());
-            String detail = method + " " + target + " " + response.body();
-            if (expected.equals("ERR11004")) {
-                assertEquals(400, response.statusCode(), detail);
-                assertTrue(response.body().contains(expected), detail);
-            } else {
-                assertEquals(200, response.statusCode(), detail);
-                assertEquals(expected, response.body(), detail);
-            }
+            checkResponse(client, request, expected);
         }
     }
 }

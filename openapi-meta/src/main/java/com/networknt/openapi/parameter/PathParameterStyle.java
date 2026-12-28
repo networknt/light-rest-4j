@@ -43,14 +43,14 @@ public enum PathParameterStyle {
 	/** Split arrays and object fields before decoding their contents. */
 	public Object deserializeRawSegment(HttpServerExchange exchange, Parameter parameter, String segment) {
 		ValueType type = StyleParameterDeserializer.getValueType(parameter);
-		if (this == MATRIX && type == ValueType.OBJECT && parameter.isExplode()) {
-			return MatrixStyleDeserializer.explodedObject(parameter, List.of(segment), PathParameterStyle::decode);
+		if (this == MATRIX && type != ValueType.ARRAY) {
+			if (type == ValueType.OBJECT && parameter.isExplode()) {
+				return MatrixStyleDeserializer.explodedObject(parameter, List.of(segment), PathParameterStyle::decode);
+			}
+			segment = matrixValue(segment, parameter.getName());
+			if (segment == null) return null;
 		}
 		if (type == ValueType.OBJECT) {
-			if (this == MATRIX) {
-				segment = matrixValue(segment, parameter.getName());
-				if (segment == null) return Map.of();
-			}
 			var fields = (Map<?, ?>) deserializeSegment(exchange, parameter, segment);
 			Map<String, String> result = new HashMap<>();
 			fields.forEach((key, value) -> result.put(decode(key.toString()), decode(value.toString())));
@@ -66,9 +66,11 @@ public enum PathParameterStyle {
 	private static String matrixValue(String segment, String name) {
 		String[] fields = segment.split(Delimiters.SEMICOLON);
 		for (int i = 1; i < fields.length; i++) {
-			int separator = fields[i].indexOf('=');
-			if (separator > 0 && name.equals(decode(fields[i].substring(0, separator)))) {
-				return fields[i].substring(separator + 1);
+			String field = fields[i];
+			int separator = field.indexOf('=');
+			if (name.equals(decode(separator < 0 ? field : field.substring(0, separator)))) {
+				// A bare ;name is present with an empty value, unlike a missing name.
+				return separator < 0 ? "" : field.substring(separator + 1);
 			}
 		}
 		return null;
