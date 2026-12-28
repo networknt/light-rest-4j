@@ -30,6 +30,22 @@ paths:
     get:
       responses:
         '200': {description: OK}
+  /items/{options}:
+    parameters:
+      - name: options
+        in: path
+        required: true
+        style: matrix
+        explode: true
+        schema:
+          type: object
+          required: [mode]
+          properties:
+            mode: {type: string}
+            size: {type: integer}
+    get:
+      responses:
+        '200': {description: OK}
   /objects:
     parameters:
       - name: filter
