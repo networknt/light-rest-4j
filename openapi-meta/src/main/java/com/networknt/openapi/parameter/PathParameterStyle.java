@@ -40,17 +40,38 @@ public enum PathParameterStyle {
 		return style == of(styleStr);
 	}
 
-	/** Split arrays and exploded matrix fields before decoding their contents. */
+	/** Split arrays and object fields before decoding their contents. */
 	public Object deserializeRawSegment(HttpServerExchange exchange, Parameter parameter, String segment) {
 		ValueType type = StyleParameterDeserializer.getValueType(parameter);
 		if (this == MATRIX && type == ValueType.OBJECT && parameter.isExplode()) {
 			return MatrixStyleDeserializer.explodedObject(parameter, List.of(segment), PathParameterStyle::decode);
+		}
+		if (type == ValueType.OBJECT) {
+			if (this == MATRIX) {
+				segment = matrixValue(segment, parameter.getName());
+				if (segment == null) return Map.of();
+			}
+			var fields = (Map<?, ?>) deserializeSegment(exchange, parameter, segment);
+			Map<String, String> result = new HashMap<>();
+			fields.forEach((key, value) -> result.put(decode(key.toString()), decode(value.toString())));
+			return result;
 		}
 		if (type == ValueType.ARRAY) {
 			var items = (List<?>) deserializeSegment(exchange, parameter, segment);
 			return items.stream().map(item -> decode(item.toString())).toList();
 		}
 		return deserializeSegment(exchange, parameter, decode(segment));
+	}
+
+	private static String matrixValue(String segment, String name) {
+		String[] fields = segment.split(Delimiters.SEMICOLON);
+		for (int i = 1; i < fields.length; i++) {
+			int separator = fields[i].indexOf('=');
+			if (separator > 0 && name.equals(decode(fields[i].substring(0, separator)))) {
+				return fields[i].substring(separator + 1);
+			}
+		}
+		return null;
 	}
 
 	private static String decode(String segment) {

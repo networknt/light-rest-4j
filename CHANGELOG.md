@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Before upgrading**, send literal commas between items in non-exploded `form` query arrays and objects and between fields in comma-delimited path objects. An encoded comma (`%2C`) stays inside a key or value. For example, `?colors=red%2Cblue` now supplies one item, while `?colors=red,blue` supplies two. Validation and services both see this change, even when the request still passes validation. Space- and pipe-delimited query lists keep their existing behavior. See [#489](https://github.com/networknt/light-rest-4j/issues/489).
+
 - Bracketed query keys such as `colors[0]` no longer interrupt parsing of later query parameters, headers or cookies. Only `deepObject` uses bracketed keys to match a parent parameter. A parsing failure is logged per parameter so the others can still be deserialized. See [#488](https://github.com/networknt/light-rest-4j/issues/488).
   **Before upgrading**, declare `style: deepObject` and `explode: true` on object query parameters whose clients send bracketed keys such as `?filter[mode]=light`. With the default `form` style, that request now leaves `filter` absent. A required `filter` returns HTTP 400 (`ERR11000`), and services reading an optional `filter` may receive `null` instead of an empty map.
 
