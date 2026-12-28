@@ -174,7 +174,6 @@ public class RequestValidator {
     	}
 
     	// validate values that cannot be deserialized or do not need to be deserialized
-    	Status status = null;
         for (int i = 0; i < openApiOperation.getPathString().parts().size(); i++) {
             if (!openApiOperation.getPathString().isParam(i)) {
                 continue;
@@ -194,10 +193,12 @@ public class RequestValidator {
 	                logger.info("Path parameter cannot be decoded, it will be used directly");
 	            }
 
-                return schemaValidator.validate(new StringNode(paramValue), Overlay.toJson((SchemaImpl)(parameter.get().getSchema())), paramName);
+                Status status = schemaValidator.validate(new StringNode(paramValue),
+                        Overlay.toJson((SchemaImpl) parameter.get().getSchema()), paramName);
+                if (status != null) return status;
             }
         }
-        return status;
+        return null;
     }
 
     private Status validateQueryParameters(final HttpServerExchange exchange,
