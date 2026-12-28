@@ -68,7 +68,12 @@ class FormStyleDeserializer implements StyleParameterDeserializer{
 			Schema schema = parameter.getSchema();
 
 			if (exploade) {
-				schema.getProperties().keySet().forEach(k->valueMap.put(k, getFirst(exchange.getQueryParameters().get(k), k)));
+				for (String property : schema.getProperties().keySet()) {
+					var supplied = exchange.getQueryParameters().get(property);
+					if (supplied != null) {
+						valueMap.put(property, getFirst(supplied, property));
+					}
+				}
 			}else {
 				values.forEach(v->valueMap.putAll(asMap(v, Delimiters.COMMA)));
 			}
@@ -124,7 +129,12 @@ class DeepObjectStyleDeserializer implements StyleParameterDeserializer{
 	public Object deserialize(HttpServerExchange exchange, Parameter parameter, ValueType valueType, boolean exploade) {
 		Map<String, String> valueMap = new HashMap<>();
 		Schema schema = parameter.getSchema();
-		schema.getProperties().keySet().forEach(k->valueMap.put(k, getFirst(exchange.getQueryParameters().get(makeKey(parameter.getName(), k)), k)));
+		for (String property : schema.getProperties().keySet()) {
+			var supplied = exchange.getQueryParameters().get(makeKey(parameter.getName(), property));
+			if (supplied != null) {
+				valueMap.put(property, getFirst(supplied, property));
+			}
+		}
 
 		return valueMap;
 	}

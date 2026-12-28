@@ -5,9 +5,9 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import com.networknt.oas.model.Parameter;
-import com.networknt.oas.model.Schema;
 import com.networknt.openapi.OpenApiHandler;
 import com.networknt.utility.StringUtils;
 
@@ -119,44 +119,35 @@ class MatrixStyleDeserializer implements PathStyleDeserializer {
 
 			return valueList;
 		}else if (ValueType.OBJECT == valueType) {
-			Map<String, String> valueMap = new HashMap<>();
-
-			if (!exploade) {
-				values.forEach(v->valueMap.putAll(asMap(v, delimiter)));
-			}else {
-				Schema schema = parameter.getSchema();
-				String requestURI = exchange.getRequestURI();
-
-				schema.getProperties().keySet().forEach(k->valueMap.put(k, getValue(k, requestURI)));
+			if (exploade) {
+				return explodedObject(parameter, values, UnaryOperator.identity());
 			}
-
+			Map<String, String> valueMap = new HashMap<>();
+			values.forEach(v -> valueMap.putAll(asMap(v, delimiter)));
 			return valueMap;
 		}
 
 		return null;
 	}
 
-	private String getValue(String prop, String uri) {
-		String key = String.format(";%s=", prop);
-
-		if (StringUtils.containsIgnoreCase(uri,  key)) {
-			String value = uri.substring(uri.indexOf(key) + key.length());
-			int nextSemiColon = value.indexOf(Delimiters.SEMICOLON);
-			int nextSlash = value.indexOf(Delimiters.SLASH);
-			int end = Math.min(nextSemiColon, nextSlash);
-
-			if (nextSemiColon>=0 && nextSlash>=0) {
-				value = value.substring(0, end);
-			}else if (nextSemiColon>=0) {
-				value = value.substring(0, nextSemiColon);
-			}else if (nextSlash>=0) {
-				value = value.substring(0, nextSlash);
+	static Map<String, String> explodedObject(Parameter parameter, Collection<String> segments,
+			UnaryOperator<String> decode) {
+		var properties = parameter.getSchema().getProperties();
+		Map<String, String> result = new HashMap<>();
+		for (String segment : segments) {
+			String[] fields = segment.split(Delimiters.SEMICOLON);
+			for (int i = 1; i < fields.length; i++) {
+				String field = fields[i];
+				int separator = field.indexOf('=');
+				if (field.isEmpty() || separator == 0) continue;
+				// A bare matrix field such as ;mode represents a present, empty string.
+				String name = decode.apply(separator < 0 ? field : field.substring(0, separator));
+				if (properties.containsKey(name)) {
+					result.putIfAbsent(name, separator < 0 ? "" : decode.apply(field.substring(separator + 1)));
+				}
 			}
-
-			return value;
 		}
-
-		return StringUtils.EMPTY;
+		return result;
 	}
 
 	@Override

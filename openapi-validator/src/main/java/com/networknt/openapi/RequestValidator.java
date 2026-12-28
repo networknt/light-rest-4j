@@ -20,12 +20,10 @@ import static java.util.Objects.requireNonNull;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.List;
+import java.util.Map;
 
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.StringNode;
 import com.networknt.body.BodyConfig;
 import com.networknt.config.Config;
 import com.networknt.httpstring.AttachmentConstants;
@@ -33,7 +31,6 @@ import io.undertow.util.Headers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.networknt.body.BodyHandler;
 import com.networknt.jsonoverlay.Overlay;
 import com.networknt.oas.model.Parameter;
 import com.networknt.oas.model.RequestBody;
@@ -43,11 +40,8 @@ import com.networknt.openapi.parameter.EffectiveParameters;
 import com.networknt.openapi.parameter.ParameterType;
 import com.networknt.openapi.parameter.PathParameterStyle;
 import com.networknt.status.Status;
-import com.networknt.utility.StringUtils;
 
 import io.undertow.server.HttpServerExchange;
-import io.undertow.util.HeaderValues;
-import io.undertow.util.HttpString;
 
 /**
  * Validate a request data against a given API operation defined in the OpenAPI Spec.
@@ -152,164 +146,97 @@ public class RequestValidator {
                 false, config.isHandleNullableField());
     }
 
-    private Status validateRequestParameters(final HttpServerExchange exchange, final NormalisedPath requestPath, final OpenApiOperation openApiOperation) {
-        Status status = validatePathParameters(exchange, requestPath, openApiOperation);
-        if(status != null) return status;
-
-        status = validateQueryParameters(exchange, openApiOperation);
-        if(status != null) return status;
-
-        status = validateHeaderParameters(exchange, openApiOperation);
-        if(status != null) return status;
-
-        status = validateCookieParameters(exchange, openApiOperation);
-        if(status != null) return status;
-
-        return null;
+    private Status validateRequestParameters(HttpServerExchange exchange, NormalisedPath requestPath,
+                                             OpenApiOperation operation) {
+        var parameters = EffectiveParameters.resolve(exchange, operation);
+        Status status = validatePathParameters(exchange, requestPath, operation, parameters);
+        if (status != null) return status;
+        for (Parameter query : parameters.ofType(ParameterType.QUERY)) {
+            status = validateQueryParameter(exchange, operation, query);
+            if (status != null) return status;
+        }
+        for (Parameter header : parameters.ofType(ParameterType.HEADER)) {
+            status = validateHeader(exchange, operation, header);
+            if (status != null) return status;
+        }
+        return validateCookieParameters(exchange, operation, parameters);
     }
 
-    private Status validatePathParameters(final HttpServerExchange exchange, final NormalisedPath requestPath, final OpenApiOperation openApiOperation) {
-    	ValidationResult result = validateDeserializedValues(exchange, openApiOperation.getOperation().getParameters(), ParameterType.PATH);
-
-    	if (null!=result.getStatus() || result.getSkippedParameters().isEmpty()) {
-    		return result.getStatus();
-    	}
-
-    	// validate values that cannot be deserialized or do not need to be deserialized
-        for (int i = 0; i < openApiOperation.getPathString().parts().size(); i++) {
-            if (!openApiOperation.getPathString().isParam(i)) {
-                continue;
-            }
-
-            final String paramName = openApiOperation.getPathString().paramName(i);
-            Parameter parameter = result.getSkippedParameters().stream()
-                    .filter(p -> paramName.equals(p.getName()))
-                    .findFirst().orElse(null);
+    private Status validatePathParameters(HttpServerExchange exchange, NormalisedPath requestPath,
+                                          OpenApiOperation operation, EffectiveParameters parameters) {
+        var template = operation.getPathString();
+        var parsed = OpenApiHandler.getPathParameters(exchange, true);
+        for (int i = 0; i < template.parts().size(); i++) {
+            if (!template.isParam(i)) continue;
+            String name = template.paramName(i);
+            Parameter parameter = parameters.path(name);
             if (parameter == null) continue;
-
-            var schema = (SchemaImpl) parameter.getSchema();
-            if (schema == null || !Overlay.isPresent(schema)) continue;
-
-            String segment = requestPath.part(i);
-            try {
-                // URLDecoder uses form semantics, but a literal plus is data in a path.
-                segment = URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8);
-            } catch (IllegalArgumentException e) {
-                logger.info("Path parameter cannot be decoded, it will be used directly");
+            var schema = parameterSchema(parameter);
+            if (schema == null) continue;
+            Object value = parsed.get(name);
+            if (value == null) {
+                PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
+                if (style == null) style = PathParameterStyle.SIMPLE;
+                value = style.deserializeRawSegment(exchange, parameter, requestPath.part(i));
             }
-
-            PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
-            Object value = style == null ? segment : style.deserializeSegment(exchange, parameter, segment);
-            JsonNode node = Config.getInstance().getMapper().valueToTree(value);
-            Status status = schemaValidator.validate(node, Overlay.toJson(schema), paramName);
+            Status status = validateValue(value, schema, name);
             if (status != null) return status;
         }
         return null;
     }
 
-    private Status validateQueryParameters(final HttpServerExchange exchange,
-                                           final OpenApiOperation openApiOperation) {
-    	ValidationResult result = validateDeserializedValues(exchange, openApiOperation.getOperation().getParameters(), ParameterType.QUERY);
-
-    	if (null!=result.getStatus() || result.getSkippedParameters().isEmpty()) {
-    		return result.getStatus();
-    	}
-
-    	// validate values that cannot be deserialized or do not need to be deserialized
-        Optional<Status> optional = result.getSkippedParameters()
-        		.stream()
-                .map(p -> validateQueryParameter(exchange, openApiOperation, p))
-                .filter(s -> s != null)
-                .findFirst();
-
-        return optional.orElse(null);
+    private Status validateQueryParameter(HttpServerExchange exchange, OpenApiOperation operation, Parameter parameter) {
+        String name = parameter.getName();
+        Object value = OpenApiHandler.getQueryParameters(exchange, true).get(name);
+        var values = exchange.getQueryParameters().get(name);
+        if (value == null && (values == null || values.isEmpty())) {
+            return missingParameter(parameter, operation, VALIDATOR_REQUEST_PARAMETER_QUERY_MISSING);
+        }
+        var schema = parameterSchema(parameter);
+        if (schema == null) return null;
+        if (value == null) {
+            value = values.size() == 1 && !"array".equals(schema.getType()) ? values.getFirst() : values;
+        }
+        return validateValue(value, schema, name);
     }
 
-
-    private Status validateQueryParameter(final HttpServerExchange exchange,
-                                          final OpenApiOperation openApiOperation,
-                                          final Parameter queryParameter) {
-
-        final Collection<String> queryParameterValues = exchange.getQueryParameters().get(queryParameter.getName());
-
-        if ((queryParameterValues == null || queryParameterValues.isEmpty())) {
-            if(queryParameter.getRequired() != null && queryParameter.getRequired()) {
-                return new Status(VALIDATOR_REQUEST_PARAMETER_QUERY_MISSING, queryParameter.getName(), openApiOperation.getPathString().original());
-            }
-        // Validate the value contains by queryParameterValue, if it is the only elements inside the array deque.
-        // Since if the queryParameterValue's length smaller than 2, it means the query parameter is not an array,
-        // thus not necessary to apply array validation to this value.
-        } else if (queryParameterValues.size() < 2) {
-
-            Optional<Status> optional = queryParameterValues
-                    .stream()
-                    .map((v) -> schemaValidator.validate(new StringNode(v), Overlay.toJson((SchemaImpl)queryParameter.getSchema()), queryParameter.getName()))
-                    .filter(s -> s != null)
-                    .findFirst();
-
-            return optional.orElse(null);
-        // Validate the queryParameterValue directly instead of validating its elements, if the length of this array deque larger than 2.
-        // Since if the queryParameterValue's length larger than 2, it means the query parameter is an array.
-        // thus array validation should be applied, for example, validate the length of the array.
-        } else {
-            final JsonNode content = Config.getInstance().getMapper().valueToTree(queryParameterValues);
-            return schemaValidator.validate(content, Overlay.toJson((SchemaImpl)queryParameter.getSchema()), queryParameter.getName());
+    private Status validateHeader(HttpServerExchange exchange, OpenApiOperation operation, Parameter parameter) {
+        String name = parameter.getName();
+        Object parsed = OpenApiHandler.getHeaderParameters(exchange, true).get(name);
+        var values = exchange.getRequestHeaders().get(name);
+        if (parsed == null && (values == null || values.isEmpty())) {
+            return missingParameter(parameter, operation, VALIDATOR_REQUEST_PARAMETER_HEADER_MISSING);
+        }
+        var schema = parameterSchema(parameter);
+        if (schema == null) return null;
+        if (parsed != null) return validateValue(parsed, schema, name);
+        for (String value : values) {
+            Status status = validateValue(value, schema, name);
+            if (status != null) return status;
         }
         return null;
     }
 
-    private Status validateHeaderParameters(final HttpServerExchange exchange,
-                                  final OpenApiOperation openApiOperation) {
-
-        // validate path level parameters for headers first.
-        Optional<Status> optional = validatePathLevelHeaders(exchange, openApiOperation);
-        if(optional.isPresent()) {
-            return optional.get();
-        } else {
-            // validate operation level parameter for headers second.
-            optional = validateOperationLevelHeaders(exchange, openApiOperation);
-            return optional.orElse(null);
-        }
+    private static Status missingParameter(Parameter parameter, OpenApiOperation operation, String code) {
+        return Boolean.TRUE.equals(parameter.getRequired())
+                ? new Status(code, parameter.getName(), operation.getPathString().original()) : null;
     }
 
-    private Optional<Status> validatePathLevelHeaders(HttpServerExchange exchange, OpenApiOperation operation) {
-        var pathParameters = operation.getPathObject().getParameters();
-        if (pathParameters.isEmpty()) return Optional.empty();
-
-        Set<String> overrides = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        for (Parameter parameter : operation.getOperation().getParameters()) {
-            if (ParameterType.is(parameter.getIn(), ParameterType.HEADER)) overrides.add(parameter.getName());
-        }
-        var inherited = overrides.isEmpty() ? pathParameters : pathParameters.stream()
-                .filter(p -> ParameterType.is(p.getIn(), ParameterType.HEADER) && !overrides.contains(p.getName()))
-                .toList();
-        ValidationResult result = validateDeserializedValues(exchange, inherited, ParameterType.HEADER);
-        if (result.getStatus() != null || result.getSkippedParameters().isEmpty()) {
-            return Optional.ofNullable(result.getStatus());
-        }
-
-        return result.getSkippedParameters().stream()
-                .map(p -> validateHeader(exchange, operation, p))
-                .filter(Objects::nonNull)
-                .findFirst();
+    // A parameter declared with content has no parameter schema. Only enforce presence.
+    private static SchemaImpl parameterSchema(Parameter parameter) {
+        var schema = (SchemaImpl) parameter.getSchema();
+        return schema != null && Overlay.isPresent(schema) ? schema : null;
     }
 
-    private Optional<Status> validateOperationLevelHeaders(final HttpServerExchange exchange, final OpenApiOperation openApiOperation) {
-    	ValidationResult result = validateDeserializedValues(exchange, openApiOperation.getOperation().getParameters(), ParameterType.HEADER);
-
-    	if (null!=result.getStatus() || result.getSkippedParameters().isEmpty()) {
-    		return Optional.ofNullable(result.getStatus());
-    	}
-
-    	return result.getSkippedParameters().stream()
-				        .map(p -> validateHeader(exchange, openApiOperation, p))
-				        .filter(s -> s != null)
-				        .findFirst();
+    private Status validateValue(Object value, SchemaImpl schema, String name) {
+        JsonNode node = Config.getInstance().getMapper().valueToTree(value);
+        return schemaValidator.validate(node, Overlay.toJson(schema), name);
     }
 
-    private Status validateCookieParameters(HttpServerExchange exchange, OpenApiOperation operation) {
+    private Status validateCookieParameters(HttpServerExchange exchange, OpenApiOperation operation,
+                                            EffectiveParameters parameters) {
         var parsed = exchange.getAttachment(OpenApiHandler.DESERIALIZED_COOKIE_PARAMETERS);
-        for (Parameter parameter : EffectiveParameters.cookies(operation)) {
+        for (Parameter parameter : parameters.ofType(ParameterType.COOKIE)) {
             String name = parameter.getName();
             Object value = parsed == null ? null : parsed.get(name);
             var cookie = value == null ? exchange.getRequestCookie(name) : null;
@@ -320,9 +247,8 @@ public class RequestValidator {
                 continue;
             }
 
-            // Parameters declared with content have no parameter schema. Only enforce presence.
-            var schema = (SchemaImpl) parameter.getSchema();
-            if (schema == null || !Overlay.isPresent(schema)) continue;
+            var schema = parameterSchema(parameter);
+            if (schema == null) continue;
             if (value == null) {
                 String type = schema.getType();
                 value = cookieValue(cookie.getValue(), type);
@@ -330,8 +256,7 @@ public class RequestValidator {
                     return new Status(SchemaValidator.VALIDATOR_SCHEMA, "Invalid " + type + " cookie: " + name);
                 }
             }
-            JsonNode node = Config.getInstance().getMapper().valueToTree(value);
-            Status status = schemaValidator.validate(node, Overlay.toJson(schema), name);
+            Status status = validateValue(value, schema, name);
             if (status != null) return status;
         }
         return null;
@@ -350,87 +275,5 @@ public class RequestValidator {
             return null;
         }
         return raw;
-    }
-
-    private Status validateHeader(final HttpServerExchange exchange,
-                                  final OpenApiOperation openApiOperation,
-                                  final Parameter headerParameter) {
-        final HeaderValues headerValues = exchange.getRequestHeaders().get(new HttpString(headerParameter.getName()));
-        if ((headerValues == null || headerValues.isEmpty())) {
-            if(headerParameter.isRequired()) {
-                return new Status(VALIDATOR_REQUEST_PARAMETER_HEADER_MISSING, headerParameter.getName(), openApiOperation.getPathString().original());
-            }
-        } else {
-            Optional<Status> optional = headerValues
-                    .stream()
-                    .map((v) -> schemaValidator.validate(new StringNode(v), Overlay.toJson((SchemaImpl)headerParameter.getSchema()), headerParameter.getName()))
-                    .filter(s -> s != null)
-                    .findFirst();
-            return optional.orElse(null);
-        }
-        return null;
-    }
-
-
-    private ValidationResult validateDeserializedValues(final HttpServerExchange exchange, final Collection<Parameter> parameters, final ParameterType type) {
-    	ValidationResult validationResult = new ValidationResult();
-
-    	parameters.stream()
-		        .filter(p -> ParameterType.is(p.getIn(), type))
-		        .forEach(p->{
-		        	Object deserializedValue = getDeserializedValue(exchange, p.getName(), type);
-		        	if (null==deserializedValue) {
-		        		validationResult.addSkipped(p);
-		        	}else {
-		        		JsonNode jsonNode = Config.getInstance().getMapper().valueToTree(deserializedValue);
-                        Status s = schemaValidator.validate(jsonNode, Overlay.toJson((SchemaImpl)(p.getSchema())), p.getName());
-		        		validationResult.addStatus(s);
-		        	}
-		        });
-
-    	return validationResult;
-    }
-
-    private Object getDeserializedValue(final HttpServerExchange exchange, final String name, final ParameterType type) {
-    	if (null!=type && StringUtils.isNotBlank(name)) {
-			switch(type){
-			case QUERY:
-				return OpenApiHandler.getQueryParameters(exchange,true).get(name);
-			case PATH:
-				return OpenApiHandler.getPathParameters(exchange,true).get(name);
-			case HEADER:
-				return OpenApiHandler.getHeaderParameters(exchange,true).get(name);
-			}
-    	}
-
-    	return null;
-    }
-
-
-    class ValidationResult {
-    	private Set<Parameter> skippedParameters = new HashSet<>();;
-    	private List<Status> statuses = new ArrayList<>();
-
-    	public void addSkipped(Parameter p) {
-    		skippedParameters.add(p);
-    	}
-
-    	public void addStatus(Status s) {
-    		if (null!=s) {
-    			statuses.add(s);
-    		}
-    	}
-
-    	public Set<Parameter> getSkippedParameters(){
-    		return Collections.unmodifiableSet(skippedParameters);
-    	}
-
-    	public Status getStatus() {
-    		return statuses.isEmpty()?null:statuses.get(0);
-    	}
-
-    	public List<Status> getAllStatueses(){
-    		return Collections.unmodifiableList(statuses);
-    	}
     }
 }
