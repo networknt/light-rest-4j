@@ -1,0 +1,99 @@
+openapi: 3.0.3
+info: {title: Default path validation, version: '1'}
+servers: [{url: /api}]
+paths:
+  /content/{id}/{payload}/{tail}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - name: payload
+          in: path
+          required: true
+          content:
+            application/json:
+              schema: {type: integer}
+        - {name: tail, in: path, required: true, schema: {type: string, enum: [end]}}
+      responses:
+        '200': {description: OK}
+  /email/{id}/{email}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: email, in: path, required: true, schema: {type: string, enum: ['a+b@x.com']}}
+      responses:
+        '200': {description: OK}
+  /arrays/{id}/{tags}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - name: tags
+          in: path
+          required: true
+          schema: {type: array, minItems: 2, items: {type: string}}
+      responses:
+        '200': {description: OK}
+  /colors/{id}/{color}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: color, in: path, required: true, style: label, schema: {type: string, enum: [blue]}}
+      responses:
+        '200': {description: OK}
+  /counts/{id}/{count}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: count, in: path, required: true, style: label, schema: {type: integer}}
+      responses:
+        '200': {description: OK}
+  /flags/{id}/{active}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: active, in: path, required: true, style: label, schema: {type: boolean}}
+      responses:
+        '200': {description: OK}
+  /labels/{id}/{tags}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - name: tags
+          in: path
+          required: true
+          style: label
+          explode: true
+          schema: {type: array, minItems: 2, items: {type: string}}
+      responses:
+        '200': {description: OK}
+  /matrix/{id}/{tags}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - name: tags
+          in: path
+          required: true
+          style: matrix
+          explode: false
+          schema: {type: array, minItems: 2, items: {type: string}}
+      responses:
+        '200': {description: OK}
+  /objects/{id}/{options}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - name: options
+          in: path
+          required: true
+          schema: {type: object, required: [mode], properties: {mode: {type: string, enum: [light]}}}
+      responses:
+        '200': {description: OK}
+  /case/{id}/{ID}:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: ID, in: path, required: true, schema: {type: string, enum: [upper]}}
+      responses:
+        '200': {description: OK}
+components:
+  parameters:
+    Id: {name: id, in: path, required: true, schema: {type: string, enum: [lower]}}
