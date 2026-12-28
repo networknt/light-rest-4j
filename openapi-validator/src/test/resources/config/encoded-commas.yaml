@@ -1,0 +1,42 @@
+openapi: 3.0.3
+info: {title: Encoded commas, version: '1'}
+servers: [{url: /api}]
+paths:
+  /simple/{options}:
+    parameters:
+      - name: options
+        in: path
+        required: true
+        style: simple
+        explode: false
+        schema: &object
+          type: object
+          required: [mode]
+          additionalProperties: false
+          properties:
+            mode: {type: string}
+            'a,b': {type: string}
+      - {name: tags, in: query, style: form, explode: false, schema: {type: array, items: {type: string}}}
+      - {name: colors, in: query, style: form, explode: false, schema: &list {type: array, minItems: 2, maxItems: 2, items: {type: string}}}
+      - {name: filter, in: query, style: form, explode: false, schema: *object}
+      - {name: spaces, in: query, style: spaceDelimited, explode: false, schema: *list}
+      - {name: pipes, in: query, style: pipeDelimited, explode: false, schema: *list}
+    get: &ok
+      responses:
+        '200': {description: OK}
+    post: *ok
+  /exploded/{options}:
+    parameters:
+      - {name: options, in: path, required: true, style: simple, explode: true, schema: *object}
+    get: *ok
+    post: *ok
+  /label/{options}:
+    parameters:
+      - {name: options, in: path, required: true, style: label, explode: false, schema: *object}
+    get: *ok
+    post: *ok
+  /matrix/{options}:
+    parameters:
+      - {name: options, in: path, required: true, style: matrix, explode: false, schema: *object}
+    get: *ok
+    post: *ok

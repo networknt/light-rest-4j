@@ -56,31 +56,30 @@ public class QueryParameterDeserializer implements ParameterDeserializer{
 class FormStyleDeserializer implements StyleParameterDeserializer{
 	@Override
 	public Object deserialize(HttpServerExchange exchange, Parameter parameter, ValueType valueType, boolean exploade) {
-		Collection<String> values = exchange.getQueryParameters().get(parameter.getName());
-
-		if (valueType == ValueType.ARRAY) {
-			List<String> valueList = new ArrayList<>();
-
-			values.forEach(v->valueList.addAll(asList(v, Delimiters.COMMA)));
-
-			return valueList;
-		}else {
-			Map<String, String> valueMap = new HashMap<>();
-			Schema schema = parameter.getSchema();
-
-			if (exploade) {
-				for (String property : schema.getProperties().keySet()) {
-					var supplied = exchange.getQueryParameters().get(property);
-					if (supplied != null) {
-						valueMap.put(property, getFirst(supplied, property));
-					}
-				}
-			}else {
-				values.forEach(v->valueMap.putAll(asMap(v, Delimiters.COMMA)));
+		if (exploade) {
+			Map<String, String> result = new HashMap<>();
+			for (String property : parameter.getSchema().getProperties().keySet()) {
+				var supplied = exchange.getQueryParameters().get(property);
+				if (supplied != null) result.put(property, getFirst(supplied, property));
 			}
-
-			return valueMap;
+			return result;
 		}
+
+		var form = RawFormQuery.get(exchange, parameter.getName());
+		var decode = form.decode();
+		if (valueType == ValueType.ARRAY) {
+			List<String> items = new ArrayList<>();
+			for (String value : form.fields()) {
+				for (String item : asList(value, Delimiters.COMMA)) items.add(decode.apply(item));
+			}
+			return items;
+		}
+
+		Map<String, String> result = new HashMap<>();
+		for (String value : form.fields()) {
+			asMap(value, Delimiters.COMMA).forEach((key, item) -> result.put(decode.apply(key), decode.apply(item)));
+		}
+		return result;
 	}
 
 	@Override
