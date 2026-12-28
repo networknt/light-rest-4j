@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Before upgrading**, check matrix path parameters against their declared names. Matrix scalars now preserve commas on HTTP/1.1 and HTTP/2, so `;code=a,b` supplies `a,b` on both protocols. Matrix segments must start with a semicolon. A missing or misspelled name for a matrix scalar, array or non-exploded object now returns HTTP 400 (`ERR11004`). A bare `;options` still supplies an empty object when the schema permits it. See [#484](https://github.com/networknt/light-rest-4j/issues/484).
+
 - **Before upgrading**, send literal commas between items in non-exploded `form` query arrays and objects and between fields in comma-delimited path objects. An encoded comma (`%2C`) stays inside a key or value. For example, `?colors=red%2Cblue` now supplies one item, while `?colors=red,blue` supplies two. Validation and services both see this change, even when the request still passes validation. Space- and pipe-delimited query lists keep their existing behavior. See [#489](https://github.com/networknt/light-rest-4j/issues/489).
 
 - Bracketed query keys such as `colors[0]` no longer interrupt parsing of later query parameters, headers or cookies. Only `deepObject` uses bracketed keys to match a parent parameter. A parsing failure is logged per parameter so the others can still be deserialized. See [#488](https://github.com/networknt/light-rest-4j/issues/488).

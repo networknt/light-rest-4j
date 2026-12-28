@@ -40,3 +40,40 @@ paths:
       - {name: options, in: path, required: true, style: matrix, explode: false, schema: *object}
     get: *ok
     post: *ok
+  /scalar/{code}:
+    parameters:
+      - name: code
+        in: path
+        required: true
+        style: matrix
+        schema: {type: string, enum: ['a,b', 'a+b;c%2C', ',a,,b,', '']}
+    get: *ok
+  /optional-fields/{options}:
+    parameters:
+      - name: options
+        in: path
+        required: true
+        style: matrix
+        explode: false
+        schema: {type: object, properties: {mode: {type: string}}}
+    get: *ok
+  /untyped/{options}:
+    parameters:
+      - name: options
+        in: path
+        required: true
+        style: matrix
+        explode: true
+        schema:
+          required: [role]
+          properties:
+            role: {type: string, enum: [admin]}
+    get: *ok
+  /array/{options}:
+    parameters:
+      - {name: options, in: path, required: true, style: matrix, explode: false, schema: &array {type: array, items: {type: string}}}
+    get: *ok
+  /repeated/{options}:
+    parameters:
+      - {name: options, in: path, required: true, style: matrix, explode: true, schema: *array}
+    get: *ok

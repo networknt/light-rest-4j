@@ -178,6 +178,9 @@ public class RequestValidator {
                 PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
                 if (style == null) style = PathParameterStyle.SIMPLE;
                 value = style.deserializeRawSegment(exchange, parameter, requestPath.part(i));
+                if (value == null) {
+                    return new Status(SchemaValidator.VALIDATOR_SCHEMA, "Missing path parameter: " + name);
+                }
             }
             Status status = validateValue(value, schema, name);
             if (status != null) return status;
