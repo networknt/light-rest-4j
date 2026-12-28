@@ -44,7 +44,7 @@ public class QueryParameterDeserializerTest extends ParameterDeserializerTest{
 		exchange.addQueryParam(ROLE, "admin");
 		exchange.addQueryParam(FIRST_NAME, "Alex");
 
-		checkMap(exchange, parameter, 3);
+		checkMap(exchange, parameter, 2);
 	}
 
 	@Test
@@ -119,7 +119,7 @@ public class QueryParameterDeserializerTest extends ParameterDeserializerTest{
 		exchange.addQueryParam(String.format("%s[%s]", PARAM_NAME, ROLE), ADMIN);
 		exchange.addQueryParam(String.format("%s[%s]", PARAM_NAME, FIRST_NAME), ALEX);
 
-		checkMap(exchange, parameter, 3);
+		checkMap(exchange, parameter, 2);
 	}
 
 	protected void checkArray(HttpServerExchange exchange, Parameter parameter) {

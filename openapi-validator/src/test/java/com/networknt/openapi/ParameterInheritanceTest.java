@@ -76,6 +76,12 @@ class ParameterInheritanceTest {
             GET    | pages/1?tag=bad                          |        |        | ERR11004
             GET    | pages/0                                  |        |        | ERR11004
             GET    | pages/1?limit=51                         |        |        | ERR11004
+            GET    | objects?mode=light                       |        |        | accepted
+            GET    | objects?color=blue                       |        |        | ERR11004
+            GET    | objects?mode=light&color=                |        |        | ERR11004
+            POST   | objects?filter%5Bmode%5D=light           |        |        | accepted
+            POST   | objects?filter%5Bcolor%5D=blue           |        |        | ERR11004
+            POST   | objects?filter%5Bmode%5D=light&filter%5Bcolor%5D= | | | ERR11004
             GET    | filters?colors=red,blue&filter=mode,light | X-List | a,b    | parsed
             GET    | filters?colors=red                       |        |        | ERR11004
             GET    | filters?colors=red,blue&filter=mode,dark |        |        | ERR11004
