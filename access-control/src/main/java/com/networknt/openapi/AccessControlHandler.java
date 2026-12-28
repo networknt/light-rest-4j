@@ -27,6 +27,7 @@ import com.networknt.rule.RuleConstants;
 import com.networknt.rule.RuleExecutor;
 import com.networknt.service.SingletonServiceFactory;
 import io.undertow.Handlers;
+import io.undertow.io.UndertowInputStream;
 import io.undertow.server.Connectors;
 import io.undertow.server.HttpHandler;
 import io.undertow.server.HttpServerExchange;
@@ -36,8 +37,10 @@ import io.undertow.util.Headers;
 import io.undertow.util.Protocols;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.xnio.IoUtils;
 import org.xnio.channels.Channels;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -91,7 +94,7 @@ public class AccessControlHandler implements MiddlewareHandler {
     @SuppressWarnings("unchecked")
     public void handleRequest(final HttpServerExchange exchange) throws Exception {
         if (RequestPathValidator.hasDotSegment(exchange)) {
-            setExchangeStatus(exchange, RequestPathValidator.AMBIGUOUS_REQUEST_PATH);
+            sendDenial(exchange, RequestPathValidator.AMBIGUOUS_REQUEST_PATH);
             return;
         }
         AccessControlConfig config = AccessControlConfig.load();
@@ -112,7 +115,7 @@ public class AccessControlHandler implements MiddlewareHandler {
         if (!(value instanceof String endpoint) || endpoint.isBlank()) {
             logger.error("Access denied: cannot resolve endpoint for {} {}",
                     safeLogValue(String.valueOf(exchange.getRequestMethod())), safeLogValue(reqPath));
-            setExchangeStatus(exchange, REQUEST_PATH_DENIED);
+            sendDenial(exchange, REQUEST_PATH_DENIED);
             return;
         }
 
@@ -127,10 +130,10 @@ public class AccessControlHandler implements MiddlewareHandler {
         Map<String, Object> result = ruleExecutor.executeRules(endpoint, REQUEST_ACCESS, payload);
         if (result == null && config.isDefaultDeny()) {
             logger.error("Access control rule is missing and default deny is true for endpoint {}", endpoint);
-            setExchangeStatus(exchange, ACCESS_CONTROL_MISSING, endpoint);
+            sendDenial(exchange, ACCESS_CONTROL_MISSING, endpoint);
         } else if (result != null && !Boolean.TRUE.equals(result.get(RuleConstants.RESULT))) {
             logger.error(JsonMapper.toJson(result));
-            setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, endpoint);
+            sendDenial(exchange, ACCESS_CONTROL_ERROR, endpoint);
         } else if (payload.bodyRead && !parsed) {
             // A missing property can satisfy a negative condition. Verify absence before forwarding.
             forwardOnlyIfEmpty(exchange, endpoint);
@@ -194,16 +197,23 @@ public class AccessControlHandler implements MiddlewareHandler {
         } else if (exchange.isInIoThread()) {
             exchange.dispatch(ex -> forwardOnlyIfEmpty(ex, endpoint));
         } else {
-            // Unknown length: an HTTP/2 stream can end with an empty DATA frame. Read at most
-            // one byte, and only when the rule needs the body and any data means denial.
+            // An HTTP/2 stream can end with an empty DATA frame. Probe only after
+            // a body lookup and bound the wait for data or EOF on the request channel.
             boolean empty;
             try {
-                if (body instanceof InputStream stream) {
-                    empty = stream.read() == -1;
+                if (body instanceof ByteArrayInputStream bytes) {
+                    empty = bytes.available() == 0;
+                } else if (body != null && !(body instanceof UndertowInputStream)) {
+                    // A custom InputStream has no bounded read contract.
+                    empty = false;
+                } else if (body instanceof UndertowInputStream stream && stream.available() > 0) {
+                    // Check Undertow's private buffer before probing the underlying channel.
+                    empty = false;
                 } else if (exchange.isRequestComplete()) {
                     empty = true;
                 } else {
-                    var channel = exchange.getRequestChannel();
+                    // BodyHandler has already claimed the channel for its blocking input stream.
+                    var channel = body == null ? exchange.getRequestChannel() : Connectors.getExistingRequestChannel(exchange);
                     if (channel == null) {
                         deny(exchange, endpoint, "request channel unavailable");
                         return;
@@ -215,7 +225,7 @@ public class AccessControlHandler implements MiddlewareHandler {
                         return;
                     }
                     empty = read == -1;
-                    if (empty) Connectors.resetRequestChannel(exchange);
+                    if (empty && body == null) Connectors.resetRequestChannel(exchange);
                 }
             } catch (IOException e) {
                 deny(exchange, endpoint, "body read failed");
@@ -240,7 +250,35 @@ public class AccessControlHandler implements MiddlewareHandler {
         logger.warn("Access denied: {} method={} contentType={}", reason,
                 safeLogValue(String.valueOf(exchange.getRequestMethod())),
                 safeLogValue(exchange.getRequestHeaders().getFirst(Headers.CONTENT_TYPE)));
-        setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, endpoint);
+        sendDenial(exchange, ACCESS_CONTROL_ERROR, endpoint);
+    }
+
+    private void sendDenial(HttpServerExchange exchange, String code, Object... args) {
+        // UndertowInputStream.close() drains unread bytes using the server timeout.
+        // HTTP/2 shutdownReads sends RST_STREAM and discards the pending denial.
+        if (exchange.getAttachment(AttachmentConstants.REQUEST_BODY) instanceof UndertowInputStream
+                && !exchange.isRequestComplete()) {
+            var channel = Connectors.getExistingRequestChannel(exchange);
+            if (Protocols.HTTP_2_0.equals(exchange.getProtocol())) {
+                // Return to Undertow's asynchronous drain so unread DATA restores flow-control
+                // credit without tying up a worker. Release the blocking wrapper after EOF.
+                var blocking = exchange.startBlocking(null);
+                exchange.addExchangeCompleteListener((ex, next) -> {
+                    try {
+                        IoUtils.safeClose(blocking);
+                    } finally {
+                        next.proceed();
+                    }
+                });
+            } else if (channel != null) {
+                try {
+                    channel.shutdownReads();
+                } catch (IOException e) {
+                    logger.debug("Incomplete upload closed during access denial", e);
+                }
+            }
+        }
+        setExchangeStatus(exchange, code, args);
     }
 
     static String safeLogValue(String value) {

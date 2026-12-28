@@ -17,6 +17,7 @@
 package com.networknt.openapi;
 
 import com.networknt.access.AccessControlConfig;
+import com.networknt.body.BodyHandler;
 import com.networknt.http.HttpMethod;
 import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.rule.MultiThreadRuleExecutor;
@@ -51,6 +52,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.SubmissionPublisher;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.HashMap;
@@ -383,7 +385,7 @@ public class AccessControlHandlerTest {
         assertDecision(request, false, "allowed");
         Assertions.assertEquals(2, stream.available());
         assertDecision(request, true, "ERR10067");
-        Assertions.assertEquals(1, stream.available());
+        Assertions.assertEquals(2, stream.available());
     }
 
     private AccessControlHandler bodyRuleHandler() {
@@ -419,6 +421,143 @@ public class AccessControlHandlerTest {
                     Assertions.assertNotNull(status);
                     Assertions.assertTrue(status.startsWith("HTTP/1.1 403"), status);
                 }
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
+    @Test
+    void ordinaryDenialsReleaseWorkerBeforeAttachedUploadEnds() throws Exception {
+        var rules = Map.of("role", rule("role", "auditInfo.role", "isNotNull"));
+        var executor = new MultiThreadRuleExecutor(rules, new RuleEngine(rules, null)) {};
+        executor.setEndpointRules(Map.of("/role", Map.of("req-acc", List.of("role"))));
+        var body = new BodyHandler();
+        body.setNext(new AccessControlHandler(executor));
+        var server = Undertow.builder().addHttpListener(0, "127.0.0.1")
+                .setIoThreads(1).setWorkerThreads(1)
+                .setHandler(exchange -> {
+                    String path = exchange.getRequestPath();
+                    if (!path.equals("/unresolved")) {
+                        exchange.putAttachment(AttachmentConstants.AUDIT_INFO,
+                                new HashMap<>(Map.of(Constants.ENDPOINT_STRING, path)));
+                    }
+                    body.handleRequest(exchange);
+                }).build();
+        var config = AccessControlConfig.load();
+        boolean previous = config.isDefaultDeny();
+        server.start();
+        try {
+            config.setDefaultDeny(true);
+            int port = ((InetSocketAddress) server.getListenerInfo().get(0).getAddress()).getPort();
+            var codes = Map.of("/role", "ERR10067", "/missing", "ERR10069",
+                    "/unresolved", "ERR10098", "/a/../b", "ERR10099");
+            for (String path : codes.keySet()) {
+                try (var socket = new Socket("127.0.0.1", port)) {
+                    socket.setSoTimeout(3000);
+                    String headers = "POST " + path + " HTTP/1.1\r\nHost: localhost\r\n"
+                            + "Content-Type: application/xml\r\nTransfer-Encoding: chunked\r\n\r\n";
+                    socket.getOutputStream().write(headers.getBytes(StandardCharsets.US_ASCII));
+                    var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+                    String status = reader.readLine();
+                    Assertions.assertNotNull(status, path);
+                    Assertions.assertTrue(status.startsWith(path.contains("..") ? "HTTP/1.1 400" : "HTTP/1.1 403"), status);
+                    server.getWorker().submit(() -> {}).get(2, TimeUnit.SECONDS);
+                    Assertions.assertTrue(reader.lines().anyMatch(line -> line.contains(codes.get(path))), path);
+                }
+            }
+        } finally {
+            config.setDefaultDeny(previous);
+            server.stop();
+        }
+    }
+
+    @Test
+    void attachedStreamProbeTimesOutWithoutWaitingForTheServerTimeout() throws Exception {
+        var body = new BodyHandler();
+        body.setNext(bodyRuleHandler());
+        var server = Undertow.builder().addHttpListener(0, "127.0.0.1")
+                .setIoThreads(1).setWorkerThreads(2)
+                .setHandler(exchange -> {
+                    exchange.putAttachment(AttachmentConstants.AUDIT_INFO,
+                            new HashMap<>(Map.of(Constants.ENDPOINT_STRING, "orders@post")));
+                    body.handleRequest(exchange);
+                }).build();
+        server.start();
+        try {
+            int port = ((InetSocketAddress) server.getListenerInfo().get(0).getAddress()).getPort();
+            for (String data : List.of("0\r\n\r\n", "1\r\nx\r\n0\r\n\r\n", "1\r\nx\r\n", "")) {
+                try (var socket = new Socket("127.0.0.1", port)) {
+                    socket.setSoTimeout(10000);
+                    String headers = "POST /orders HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/xml\r\n"
+                            + "Transfer-Encoding: chunked\r\n\r\n";
+                    socket.getOutputStream().write((headers + data).getBytes(StandardCharsets.US_ASCII));
+                    var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+                    String status = reader.readLine();
+                    Assertions.assertNotNull(status);
+                    Assertions.assertTrue(status.startsWith(data.startsWith("0") ? "HTTP/1.1 200" : "HTTP/1.1 403"), status);
+                }
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
+    @Test
+    void http2ReturnsForbiddenForAttachedRawUploads() throws Exception {
+        var committed = new CountDownLatch(1);
+        var body = new BodyHandler();
+        body.setNext(bodyRuleHandler());
+        var server = Undertow.builder().addHttpListener(0, "127.0.0.1")
+                .setServerOption(UndertowOptions.ENABLE_HTTP2, true)
+                .setIoThreads(1).setWorkerThreads(1)
+                .setHandler(exchange -> {
+                    if (exchange.getRequestMethod().equalToString("GET")) {
+                        exchange.getResponseSender().send("upgrade");
+                        return;
+                    }
+                    if (exchange.getRequestHeaders().contains("X-Stalled")) {
+                        exchange.addResponseCommitListener(ex -> committed.countDown());
+                    }
+                    exchange.putAttachment(AttachmentConstants.AUDIT_INFO,
+                            new HashMap<>(Map.of(Constants.ENDPOINT_STRING, "orders@post")));
+                    body.handleRequest(exchange);
+                }).build();
+        server.start();
+        try (var client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).build()) {
+            int port = ((InetSocketAddress) server.getListenerInfo().get(0).getAddress()).getPort();
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/orders"))
+                    .timeout(Duration.ofSeconds(10));
+            var response = client.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
+            Assertions.assertEquals(HttpClient.Version.HTTP_2, response.version());
+            request.header("Content-Type", "application/xml");
+            for (var upload : List.of(HttpRequest.BodyPublishers.ofString("<order/>"),
+                    HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(new byte[]{1})))) {
+                response = client.send(request.POST(upload).build(), HttpResponse.BodyHandlers.ofString());
+                Assertions.assertEquals(HttpClient.Version.HTTP_2, response.version());
+                Assertions.assertEquals(403, response.statusCode());
+                Assertions.assertTrue(response.body().contains("ERR10067"));
+            }
+            // Exceed the initial HTTP/2 connection window to catch unread DATA on denied streams.
+            for (int i = 0; i < 12; i++) {
+                response = client.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(new byte[8192])).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                Assertions.assertEquals(HttpClient.Version.HTTP_2, response.version());
+                Assertions.assertEquals(403, response.statusCode());
+            }
+            try (var pending = new SubmissionPublisher<ByteBuffer>()) {
+                var upload = HttpRequest.BodyPublishers.fromPublisher(pending);
+                var result = client.sendAsync(request.header("X-Stalled", "true").POST(upload).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                // HttpClient waits for its publisher to finish even after receiving END_STREAM.
+                Assertions.assertTrue(committed.await(8, TimeUnit.SECONDS));
+                // The only worker must be free before the client finishes its upload.
+                server.getWorker().submit(() -> {}).get(2, TimeUnit.SECONDS);
+                pending.close();
+                response = result.get(3, TimeUnit.SECONDS);
+                Assertions.assertEquals(HttpClient.Version.HTTP_2, response.version());
+                Assertions.assertEquals(403, response.statusCode());
+                Assertions.assertTrue(response.body().contains("ERR10067"));
             }
         } finally {
             server.stop();
