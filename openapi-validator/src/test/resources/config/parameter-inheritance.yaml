@@ -30,6 +30,30 @@ paths:
     get:
       responses:
         '200': {description: OK}
+  /objects:
+    parameters:
+      - name: filter
+        in: query
+        style: form
+        explode: true
+        schema: &filterSchema
+          type: object
+          required: [mode]
+          properties:
+            mode: {type: string}
+            color: {type: string, minLength: 1}
+    get:
+      responses:
+        '200': {description: OK}
+    post:
+      parameters:
+        - name: filter
+          in: query
+          style: deepObject
+          explode: true
+          schema: *filterSchema
+      responses:
+        '200': {description: OK}
   /filters:
     parameters:
       - name: colors
