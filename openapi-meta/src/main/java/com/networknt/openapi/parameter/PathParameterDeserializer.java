@@ -32,14 +32,21 @@ public class PathParameterDeserializer implements ParameterDeserializer{
 	}
 }
 
-class SimpleStyleDeserializer implements StyleParameterDeserializer{
+interface PathStyleDeserializer extends StyleParameterDeserializer {
+	@Override
+	default Object deserialize(HttpServerExchange exchange, Parameter parameter, ValueType valueType, boolean explode) {
+		return deserializeValues(exchange, parameter, valueType, explode, exchange.getPathParameters().get(parameter.getName()));
+	}
+
+	Object deserializeValues(HttpServerExchange exchange, Parameter parameter, ValueType valueType,
+			boolean explode, Collection<String> values);
+}
+
+class SimpleStyleDeserializer implements PathStyleDeserializer {
 
 	@Override
-	public Object deserialize(HttpServerExchange exchange, Parameter parameter, ValueType valueType,
-			boolean exploade) {
-
-		Collection<String> values = exchange.getPathParameters().get(parameter.getName());
-
+	public Object deserializeValues(HttpServerExchange exchange, Parameter parameter, ValueType valueType,
+			boolean exploade, Collection<String> values) {
 		if (ValueType.ARRAY == valueType) {
 			List<String> valueList = new ArrayList<>();
 
@@ -57,12 +64,11 @@ class SimpleStyleDeserializer implements StyleParameterDeserializer{
 	}
 }
 
-class LabelStyleDeserializer implements StyleParameterDeserializer{
+class LabelStyleDeserializer implements PathStyleDeserializer {
 
 	@Override
-	public Object deserialize(HttpServerExchange exchange, Parameter parameter, ValueType valueType,
-			boolean exploade) {
-		Collection<String> values = exchange.getPathParameters().get(parameter.getName());
+	public Object deserializeValues(HttpServerExchange exchange, Parameter parameter, ValueType valueType,
+			boolean exploade, Collection<String> values) {
 		String delimiter = exploade?Delimiters.DOT:Delimiters.COMMA;
 
 		if (ValueType.ARRAY == valueType) {
@@ -82,11 +88,10 @@ class LabelStyleDeserializer implements StyleParameterDeserializer{
 	}
 }
 
-class MatrixStyleDeserializer implements StyleParameterDeserializer{
+class MatrixStyleDeserializer implements PathStyleDeserializer {
 	@Override
-	public Object deserialize(HttpServerExchange exchange, Parameter parameter, ValueType valueType,
-			boolean exploade) {
-		Collection<String> values = exchange.getPathParameters().get(parameter.getName());
+	public Object deserializeValues(HttpServerExchange exchange, Parameter parameter, ValueType valueType,
+			boolean exploade, Collection<String> values) {
 		String delimiter = exploade?Delimiters.SEMICOLON:Delimiters.COMMA;
 		String start = String.format("%s%s=", Delimiters.SEMICOLON, parameter.getName());
 
@@ -104,7 +109,7 @@ class MatrixStyleDeserializer implements StyleParameterDeserializer{
 				values.forEach(v->valueList.addAll(asList(replace(trimStart(v, Delimiters.SEMICOLON), prefix,StringUtils.EMPTY), delimiter)));
 			}
 
-			if (StringUtils.isBlank(valueList.get(valueList.size()-1))) {
+			if (!valueList.isEmpty() && StringUtils.isBlank(valueList.get(valueList.size()-1))) {
 				// this is a undertow-specific trick.
 				// undertow parses matrix style path parameters and removes path parameters from request path
 				// as a result, a space is added by com.networknt.handler.Handler.start()
