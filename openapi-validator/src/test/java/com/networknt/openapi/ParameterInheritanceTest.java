@@ -14,6 +14,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -33,6 +34,10 @@ class ParameterInheritanceTest {
             var query = OpenApiHandler.getQueryParameters(exchange, true);
             var path = OpenApiHandler.getPathParameters(exchange, true);
             var headers = OpenApiHandler.getHeaderParameters(exchange, true);
+            if (path.get("options") instanceof Map<?, ?> options) {
+                exchange.getResponseSender().send("accepted|" + options.get("mode") + "|" + options.get("size"));
+                return;
+            }
             if (path.containsKey("left")) {
                 exchange.getResponseSender().send(path.get("left") + "|" + path.get("right"));
                 return;
@@ -89,6 +94,9 @@ class ParameterInheritanceTest {
             GET    | pair/;mode=a%2520b/and/;mode=dark        |        |        | a%20b
             GET    | pair/;mode=light/and/;other=x            |        |        | ERR11004
             GET    | pair/;other=x/and/;mode=light            |        |        | ERR11004
+            GET    | items/;mode                              |        |        | emptyMode
+            GET    | items/;mode;size=2                       |        |        | emptyModeWithSize
+            GET    | items/;mode=light;size                   |        |        | ERR11004
             GET    | items/;mode=light                        |        |        | accepted
             GET    | items/;mode=light;size=2                 |        |        | accepted
             GET    | items/;Mode=light                        |        |        | ERR11004
@@ -132,6 +140,8 @@ class ParameterInheritanceTest {
                 return;
             }
             switch (expected) {
+                case "emptyMode" -> assertEquals("accepted||null", response.body());
+                case "emptyModeWithSize" -> assertEquals("accepted||2", response.body());
                 case "parsed" -> assertEquals("accepted|[red, blue]|{mode=light}|[a, b]|null", response.body());
                 case "scalar" -> assertEquals("accepted|null|null|null|null", response.body());
                 case "tags" -> assertEquals("accepted|null|null|null|[red,blue, green]", response.body());

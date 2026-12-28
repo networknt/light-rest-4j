@@ -139,10 +139,11 @@ class MatrixStyleDeserializer implements PathStyleDeserializer {
 			for (int i = 1; i < fields.length; i++) {
 				String field = fields[i];
 				int separator = field.indexOf('=');
-				if (separator <= 0) continue;
-				String name = decode.apply(field.substring(0, separator));
+				if (field.isEmpty() || separator == 0) continue;
+				// A bare matrix field such as ;mode represents a present, empty string.
+				String name = decode.apply(separator < 0 ? field : field.substring(0, separator));
 				if (properties.containsKey(name)) {
-					result.putIfAbsent(name, decode.apply(field.substring(separator + 1)));
+					result.putIfAbsent(name, separator < 0 ? "" : decode.apply(field.substring(separator + 1)));
 				}
 			}
 		}
