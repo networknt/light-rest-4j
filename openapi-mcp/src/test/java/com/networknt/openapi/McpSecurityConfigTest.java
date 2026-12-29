@@ -7,7 +7,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -43,6 +45,11 @@ class McpSecurityConfigTest {
                 Arguments.of(List.of(Map.of("methods", List.of("tools/list"), "anonymous", true, "audiences", List.of("a")), ANY),
                         "anonymous rule [tools/list] cannot have jwkServiceIds, audiences or issuers"),
                 Arguments.of(List.of(Map.of("methods", List.of("*"), "anonymous", "yes")), "anonymous must be true or false: yes"),
+                Arguments.of(List.of(Map.of("methods", List.of(List.of("tools/list", "server/discover"))), ANY), "methods"),
+                Arguments.of(List.of(Map.of("methods", List.of("*"), "jwkServiceIds", List.of(Map.of("id", "a")))), "jwkServiceIds"),
+                Arguments.of(List.of(Map.of("methods", List.of("*"), "audiences", Arrays.asList("aud", null))), "audiences"),
+                Arguments.of(List.of(Map.of("methods", List.of("*"), "issuers", List.of(42))), "issuers"),
+                Arguments.of(List.of(Map.of("methods", List.of("*"), "audiences", "[\"aud\",false]")), "audiences"),
                 Arguments.of(List.of("*"), "every rule must be an object: *"),
                 Arguments.of("[{\"methods\":", "is not a list of rules or a valid JSON array of rules"));
     }
@@ -52,6 +59,13 @@ class McpSecurityConfigTest {
     void invalidConfig(Object methodAuths, String message) {
         ConfigException e = assertThrows(ConfigException.class, () -> load(methodAuths));
         assertTrue(e.getMessage().contains(message), e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {" garbage", " []"})
+    void rejectsTrailingContentInJsonSettings(String suffix) {
+        assertThrows(ConfigException.class, () -> load("[{\"methods\":[\"*\"]}]" + suffix));
+        assertThrows(ConfigException.class, () -> McpSecurityConfig.toList("audiences", "[\"aud\"]" + suffix));
     }
 
     @Test

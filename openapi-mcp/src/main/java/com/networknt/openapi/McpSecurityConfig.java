@@ -9,6 +9,7 @@ import com.networknt.config.schema.OutputFormat;
 import com.networknt.config.schema.StringField;
 import com.networknt.server.ModuleRegistry;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -147,7 +148,9 @@ public class McpSecurityConfig {
             String s = value.toString().trim();
             if (s.isEmpty()) return List.of();
             try {
-                list = Config.getInstance().getMapper().readValue(s, new TypeReference<List<Object>>() {});
+                list = Config.getInstance().getMapper().readerFor(new TypeReference<List<Object>>() {})
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .readValue(s);
             } catch (RuntimeException e) {
                 throw new ConfigException("mcp-security " + METHOD_AUTHS
                         + " is not a list of rules or a valid JSON array of rules: " + s);
@@ -167,21 +170,33 @@ public class McpSecurityConfig {
      * @param name  the setting, for the error message
      * @param value the value, or null
      * @return the list, empty if the value is null or blank
-     * @throws ConfigException if the value is not a valid JSON array of strings
+     * @throws ConfigException if a list contains non-string entries or its JSON is invalid
      */
     static List<String> toList(String name, Object value) {
         if (value == null) return List.of();
-        if (value instanceof List<?> list) return list.stream().map(String::valueOf).toList();
-        String s = value.toString().trim();
+        if (value instanceof List<?> list) return stringEntries(name, list);
+        if (!(value instanceof String text)) throw error(name + " must be a list or a string");
+        String s = text.trim();
         if (s.isEmpty()) return List.of();
         if (s.startsWith("[")) {
+            List<?> entries;
             try {
-                return Config.getInstance().getMapper().readValue(s, new TypeReference<List<String>>() {});
+                entries = Config.getInstance().getMapper().readerFor(new TypeReference<List<Object>>() {})
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .readValue(s);
             } catch (RuntimeException e) {
                 throw new ConfigException("mcp-security " + name + " is not a valid JSON array of strings: " + s);
             }
+            return stringEntries(name, entries);
         }
         return Arrays.stream(s.split(",")).map(String::trim).filter(e -> !e.isEmpty()).toList();
+    }
+
+    private static List<String> stringEntries(String name, List<?> entries) {
+        return entries.stream().map(entry -> {
+            if (!(entry instanceof String text)) throw error(name + " must contain only strings");
+            return text;
+        }).toList();
     }
 
     /**
