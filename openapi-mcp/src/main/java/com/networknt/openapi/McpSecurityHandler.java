@@ -37,6 +37,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Authenticates MCP requests by JSON-RPC method, in the chain in front of {@link OpenApiMcpHandler}, in place of a
@@ -96,63 +97,81 @@ public class McpSecurityHandler implements MiddlewareHandler {
     private final Map<String, McpTool> tools = new HashMap<>();
     // The JWT cache key prefix of each rule.
     private final Map<McpMethodAuth, String> cachePrefixes = new HashMap<>();
-    private final Verifier verifier;
+    private record SecurityState(SecurityConfig settings, Verifier verifier) { }
+
+    private final Function<SecurityConfig, Verifier> verifierFactory;
+    private volatile SecurityState security;
 
     /**
      * Loads mcp-security.yaml, openapi-mcp.yaml and the openapi.yaml spec, and verifies tokens with light-4j's
      * JwtVerifier, configured by security.yml and client.yml.
      *
-     * @throws ConfigException if mcp-security.yaml is invalid, or client.yml has multipleAuthServers: true and a
-     *                         rule that needs a token has no jwkServiceIds
+     * @throws ConfigException if the rules are invalid or reference unconfigured key servers
      */
     public McpSecurityHandler() {
-        this(verifier(new JwtVerifier(SecurityConfig.load())));
-        if (ClientConfig.get().isMultipleAuthServers()) requireJwkServiceIds(config);
+        this(loadRules(), McpSecurityHandler::verifier);
+    }
+
+    private static McpSecurityConfig loadRules() {
+        var rules = McpSecurityConfig.load();
+        var oauth = ClientConfig.get().getOAuth();
+        if (oauth != null && oauth.isMultipleAuthServers()) {
+            var token = oauth.getToken();
+            var keys = token == null ? null : token.getKey();
+            requireJwkServiceIds(rules, keys == null ? null : keys.getServiceIdAuthServers());
+        }
+        return rules;
     }
 
     /**
-     * Loads mcp-security.yaml, openapi-mcp.yaml and the openapi.yaml spec, and verifies tokens with the given verifier.
-     *
-     * @param verifier verifies a token's signature and expiry
+     * Loads the tools and creates a verifier for each security configuration generation.
      */
-    McpSecurityHandler(Verifier verifier) {
-        config = McpSecurityConfig.load();
+    McpSecurityHandler(McpSecurityConfig config, Function<SecurityConfig, Verifier> verifierFactory) {
+        this.config = config;
         OpenApiMcpConfig mcpConfig = OpenApiMcpConfig.load();
         for (McpTool tool : McpToolFactory.create(OpenApiMcpHandler.loadSpec(), mcpConfig.getEndpoints())) {
             tools.put(tool.name(), tool);
         }
         List<McpMethodAuth> rules = config.getMethodAuths();
         for (int i = 0; i < rules.size(); i++) cachePrefixes.put(rules.get(i), CACHE_PREFIX + i);
-        this.verifier = verifier;
+        this.verifierFactory = verifierFactory;
+        securityState();
         logger.info("McpSecurityHandler rules {}; tool scopes {}", rules.stream().map(McpSecurityHandler::describe).toList(),
                 tools.values().stream().map(tool -> tool.name() + "=" + tool.scopes()).toList());
     }
 
-    /**
-     * Checks that every rule that needs a token names its key servers: with several key servers in client.yml,
-     * JwtVerifier cannot choose one by itself.
-     *
-     * @param config the configuration
-     * @throws ConfigException if a rule that needs a token has no jwkServiceIds
-     */
-    private static void requireJwkServiceIds(McpSecurityConfig config) {
+    static void requireJwkServiceIds(McpSecurityConfig config, Map<String, ?> servers) {
         for (McpMethodAuth rule : config.getMethodAuths()) {
-            if (!rule.isAnonymous() && rule.getJwkServiceIds().isEmpty()) {
+            if (rule.isAnonymous()) continue;
+            if (rule.getJwkServiceIds().isEmpty()) {
                 throw new ConfigException("mcp-security methodAuths: rule " + rule.getMethods()
                         + " needs jwkServiceIds, because client.yml has multipleAuthServers: true");
+            }
+            for (String id : rule.getJwkServiceIds()) {
+                if (servers == null || servers.get(id) == null) {
+                    throw new ConfigException("mcp-security methodAuths: unknown jwkServiceIds entry " + id
+                            + " for " + rule.getMethods() + " in client.yml tokenKeyServiceIdAuthServers");
+                }
             }
         }
     }
 
-    /**
-     * A verifier that uses light-4j's JwtVerifier, and its security.ignoreJwtExpiry setting.
-     *
-     * @param jwtVerifier the JwtVerifier
-     * @return the verifier
-     */
-    private static Verifier verifier(JwtVerifier jwtVerifier) {
+    private static Verifier verifier(SecurityConfig settings) {
+        var jwtVerifier = new JwtVerifier(settings);
         return (jwt, cachePrefix, requestPath, jwkServiceIds) -> jwtVerifier.verifyJwt(jwt,
-                SecurityConfig.load().isIgnoreJwtExpiry(), true, cachePrefix, requestPath, jwkServiceIds);
+                settings.isIgnoreJwtExpiry(), true, cachePrefix, requestPath, jwkServiceIds);
+    }
+
+    private SecurityState securityState() {
+        SecurityState current = security;
+        if (current != null && current.settings() == SecurityConfig.load()) return current;
+        synchronized (this) {
+            SecurityConfig settings = SecurityConfig.load();
+            if (security == null || security.settings() != settings) {
+                security = new SecurityState(settings, verifierFactory.apply(settings));
+            }
+            return security;
+        }
     }
 
     /**
@@ -307,13 +326,14 @@ public class McpSecurityHandler implements MiddlewareHandler {
     private Status authenticate(HttpServerExchange exchange, McpMethodAuth rule) {
         String jwt = TokenVerifier.getTokenFromAuthorization(exchange.getRequestHeaders().getFirst(Headers.AUTHORIZATION));
         if (jwt == null) return new Status(STATUS_MISSING_AUTH_TOKEN);
-        Verification verification = verify(jwt, rule, exchange.getRequestPath());
+        SecurityState current = securityState();
+        Verification verification = verify(jwt, rule, exchange.getRequestPath(), current.verifier());
         if (verification.status() != null) return verification.status();
         try {
             Status status = verifyClaims(rule, verification.claims());
             if (status == null) {
                 addCaller(exchange, verification.claims());
-                passThroughClaims(exchange, verification.claims());
+                passThroughClaims(exchange, verification.claims(), current.settings());
             }
             return status;
         } catch (MalformedClaimException e) {
@@ -328,9 +348,10 @@ public class McpSecurityHandler implements MiddlewareHandler {
      * @param jwt         the token
      * @param rule        the rule
      * @param requestPath the request path
+     * @param verifier the verifier for this request
      * @return the token's claims, or the error status
      */
-    private Verification verify(String jwt, McpMethodAuth rule, String requestPath) {
+    private Verification verify(String jwt, McpMethodAuth rule, String requestPath, Verifier verifier) {
         List<String> jwkServiceIds = rule.getJwkServiceIds().isEmpty() ? null : rule.getJwkServiceIds();
         try {
             return new Verification(verifier.verify(jwt, cachePrefixes.get(rule), requestPath, jwkServiceIds), null);
@@ -412,21 +433,19 @@ public class McpSecurityHandler implements MiddlewareHandler {
 
     /**
      * Sets a request header for each claim in security.passThroughClaims (claim name to header name), so that the
-     * backend receives them, as light-4j's JWT handlers do. OpenApiMcpHandler forwards the request headers. When the
-     * token does not have the claim, the header is removed, so that a client cannot set it itself.
+     * backend receives them. Clear client-supplied values before applying any claim sharing the same header.
      *
      * @param exchange the request
      * @param claims   the token's claims
      */
-    private static void passThroughClaims(HttpServerExchange exchange, JwtClaims claims) {
-        Map<String, String> passThroughClaims = SecurityConfig.load().getPassThroughClaims();
+    private static void passThroughClaims(HttpServerExchange exchange, JwtClaims claims, SecurityConfig settings) {
+        Map<String, String> passThroughClaims = settings.getPassThroughClaims();
         if (passThroughClaims == null) return;
+        passThroughClaims.values().forEach(exchange.getRequestHeaders()::remove);
         passThroughClaims.forEach((claim, header) -> {
             Object value = claims.getClaimValue(claim);
             if (value != null) {
                 exchange.getRequestHeaders().put(new HttpString(header), value.toString());
-            } else {
-                exchange.getRequestHeaders().remove(header);
             }
         });
     }

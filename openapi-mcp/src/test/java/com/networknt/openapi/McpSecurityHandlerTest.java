@@ -3,6 +3,7 @@ package com.networknt.openapi;
 import com.networknt.config.Config;
 import com.networknt.exception.ExpiredTokenException;
 import com.networknt.httpstring.AttachmentConstants;
+import com.networknt.security.SecurityConfig;
 import com.networknt.security.VerificationException;
 import io.undertow.Undertow;
 import io.undertow.connector.PooledByteBuffer;
@@ -35,6 +36,7 @@ import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,6 +44,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -80,6 +83,7 @@ class McpSecurityHandlerTest {
     private static Undertow mcp;
     private static final List<String> backendRequests = new ArrayList<>();
     private static volatile String lastClientIdHeader;
+    private static volatile SecurityConfig verifierSettings;
     // The cache prefix and key servers of each verification, in order.
     private static final List<String> verifications = new ArrayList<>();
     private static volatile Map<String, Object> lastAuditInfo;
@@ -122,7 +126,11 @@ class McpSecurityHandlerTest {
      */
     private static Undertow start(Map<String, Object> config, boolean buffering) {
         Config.getInstance().putInConfigCache(McpSecurityConfig.CONFIG_NAME, config);
-        McpSecurityHandler security = new McpSecurityHandler(McpSecurityHandlerTest::verify);
+        McpSecurityHandler security = new McpSecurityHandler(McpSecurityConfig.load(), settings ->
+                (jwt, prefix, path, ids) -> {
+                    verifierSettings = settings;
+                    return verify(jwt, prefix, path, ids);
+                });
         security.setNext(new OpenApiMcpHandler());
         HttpHandler chain = exchange -> {
             lastAuditInfo = new ConcurrentHashMap<>();
@@ -362,6 +370,22 @@ class McpSecurityHandlerTest {
         Config.getInstance().putInConfigCache("security", Map.of("passThroughClaims", Map.of("cid", "X-Client-Id")));
         try {
             send("POST", call("getPet"), List.of("Authorization", "Bearer read"));
+            assertSame(SecurityConfig.load(), verifierSettings);
+            assertEquals("client-read", lastClientIdHeader);
+        } finally {
+            Config.getInstance().clearConfigCache("security");
+        }
+    }
+
+    @Test
+    void missingClaimDoesNotClearAnotherClaimWithTheSameHeader() throws Exception {
+        var mappings = new LinkedHashMap<String, String>();
+        mappings.put("cid", "X-Client-Id");
+        mappings.put("absent", "X-Client-Id");
+        Config.getInstance().putInConfigCache("security", Map.of("passThroughClaims", mappings));
+        try {
+            var response = send("POST", call("getPet"), List.of("Authorization", "Bearer read", "X-Client-Id", "spoofed"));
+            assertEquals(200, response.statusCode());
             assertEquals("client-read", lastClientIdHeader);
         } finally {
             Config.getInstance().clearConfigCache("security");

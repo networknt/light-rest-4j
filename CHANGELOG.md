@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Before upgrading**, check form query parameters that omit `explode`. They now default to `true`, including inherited parameters and queries with no explicit style. Send arrays as `?ids=1&ids=2`. A comma stays inside one item, so `?ids=1,2` fails integer-array validation. Send object properties as `?mode=light`. A required exploded object needs at least one declared property. Set `explode: false` to keep comma-separated arrays and objects such as `?filter=mode,light`.
+
+- Added [McpSecurityHandler](openapi-mcp/README.md) to authenticate MCP requests by JSON-RPC method and verify tool scopes. Place it after `requestInterceptor` and before `openapiMcp`. Configure method rules in `mcp-security.yaml`.
+
 - **Before upgrading**, review access rules that read `pathParameters`. OpenAPI parsing supplies the same values to rules on HTTP/1.1 and HTTP/2. A scalar such as `;code=a,b` gives `pathParameters.code.First` the full string `a,b`. For matrix arrays and single-item simple arrays, `First` and `Last` select parsed items. These lookups return HTTP 403 for label arrays and multi-item simple arrays.
   For parsed arrays and objects, the standard executor supports null, empty and blank checks. For arrays, use `containsAny`, `containsAll` or `containsNone` with exact item values. Other whole-array comparisons return 403. Item operands must be literal values without the item separator or a label's leading dot. Use named object fields such as `pathParameters.options.mode`. Object fields named `First` or `Last` must be declared in the schema. Exploded matrix objects sharing an undeclared field alias supply its values in URL order.
   Only null checks can omit `propertyPath` or target the entire `pathParameters` map when it contains a parsed array or object. Parameters without parsed values retain Undertow’s original deques. If the executor replaces the rules during evaluation, the request can receive HTTP 403 even when the new rules allow it. See [#497](https://github.com/networknt/light-rest-4j/issues/497).

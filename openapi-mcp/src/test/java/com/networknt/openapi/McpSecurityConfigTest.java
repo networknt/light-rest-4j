@@ -50,6 +50,11 @@ class McpSecurityConfigTest {
                 Arguments.of(List.of(Map.of("methods", List.of("*"), "audiences", Arrays.asList("aud", null))), "audiences"),
                 Arguments.of(List.of(Map.of("methods", List.of("*"), "issuers", List.of(42))), "issuers"),
                 Arguments.of(List.of(Map.of("methods", List.of("*"), "audiences", "[\"aud\",false]")), "audiences"),
+                Arguments.of(List.of(Map.of("methods", List.of("*"), "audience", "api")), "audience"),
+                Arguments.of(List.of(Map.of("methods", List.of("*"), "audiences", List.of())), "audiences"),
+                Arguments.of(List.of(Map.of("methods", List.of("*"), "issuers", " ")), "issuers"),
+                Arguments.of(List.of(Map.of("methods", List.of("*"), "audiences", List.of("api", " "))), "audiences"),
+                Arguments.of("[{\"methods\":[\"*\"],\"issuers\":null}]", "issuers"),
                 Arguments.of(List.of("*"), "every rule must be an object: *"),
                 Arguments.of("[{\"methods\":", "is not a list of rules or a valid JSON array of rules"));
     }
@@ -78,6 +83,23 @@ class McpSecurityConfigTest {
         assertEquals(false, any.isVerifyScopes());
         assertTrue(config.ruleFor("tools/list").isAnonymous());
         assertSame(any, config.ruleFor(null));
+    }
+
+    @Test
+    void checksEveryConfiguredKeyServerAtStartup() {
+        var rules = load(List.of(Map.of("methods", List.of("initialize"), "anonymous", true),
+                Map.of("methods", List.of("*"), "jwkServiceIds", List.of("first", "second"))));
+        var error = assertThrows(ConfigException.class,
+                () -> McpSecurityHandler.requireJwkServiceIds(rules, Map.of("first", "configured")));
+        assertTrue(error.getMessage().contains("second"));
+        McpSecurityHandler.requireJwkServiceIds(rules, Map.of("first", "configured", "second", "configured"));
+    }
+
+    @Test
+    void rejectsUnknownTopLevelSettings() {
+        Config.getInstance().putInConfigCache(McpSecurityConfig.CONFIG_NAME, Map.of("methodAuth", List.of(ANY)));
+        ConfigException error = assertThrows(ConfigException.class, McpSecurityConfig::load);
+        assertTrue(error.getMessage().contains("methodAuth"));
     }
 
     @Test

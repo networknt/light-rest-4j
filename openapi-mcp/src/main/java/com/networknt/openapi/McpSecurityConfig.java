@@ -15,6 +15,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Configuration of the {@link McpSecurityHandler}, loaded from mcp-security.yaml.
@@ -33,6 +34,8 @@ public class McpSecurityConfig {
     private static final String ENABLED = "enabled";
     private static final String METHOD_AUTHS = "methodAuths";
     private static final String RESOURCE_METADATA_URL = "resourceMetadataUrl";
+
+    private static final Set<String> SETTINGS = Set.of(ENABLED, METHOD_AUTHS, RESOURCE_METADATA_URL);
 
     @BooleanField(
             configFieldName = ENABLED,
@@ -77,6 +80,7 @@ public class McpSecurityConfig {
 
     private McpSecurityConfig(Map<String, Object> mappedConfig) {
         Map<String, Object> config = mappedConfig == null ? Map.of() : mappedConfig;
+        requireKnownKeys(config, SETTINGS, CONFIG_NAME);
         enabled = toBoolean(ENABLED, config.get(ENABLED), true);
         Object url = config.get(RESOURCE_METADATA_URL);
         resourceMetadataUrl = url == null || url.toString().isBlank() ? null : url.toString().trim();
@@ -121,6 +125,14 @@ public class McpSecurityConfig {
         }
         if (!rule.getJwkServiceIds().isEmpty() || !rule.getAudiences().isEmpty() || !rule.getIssuers().isEmpty()) {
             throw error("anonymous rule " + rule.getMethods() + " cannot have jwkServiceIds, audiences or issuers");
+        }
+    }
+
+    static void requireKnownKeys(Map<?, ?> config, Set<String> allowed, String section) {
+        for (Object key : config.keySet()) {
+            if (!(key instanceof String name) || !allowed.contains(name)) {
+                throw new ConfigException(section + " has an unknown setting: " + key);
+            }
         }
     }
 
