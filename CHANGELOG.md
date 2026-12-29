@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- MCP tool input schemas now list a header once when its operation and path declarations differ only in case. Use the operation's spelling, schema and required flag. See [#479](https://github.com/networknt/light-rest-4j/issues/479).
+
 - Access control now returns HTTP 403 before evaluating rules when path values conflict with a route identifier. Use distinct names for route identifiers and matrix parameters. See [#504](https://github.com/networknt/light-rest-4j/issues/504).
 
 - **Before upgrading**, check form query parameters that omit `explode` and form query objects that explicitly set `explode: true`. Form queries now default to `explode: true`, including inherited parameters and queries with no explicit style. Send arrays as `?ids=1&ids=2`. A comma stays inside one item, so `?ids=1,2` fails integer-array validation. Set `explode: false` to keep comma-separated arrays.
