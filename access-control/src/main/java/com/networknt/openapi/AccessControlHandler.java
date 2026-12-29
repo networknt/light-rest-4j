@@ -26,9 +26,14 @@ import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.oas.model.Parameter;
 import com.networknt.openapi.parameter.EffectiveParameters;
 import com.networknt.openapi.parameter.PathParameterStyle;
+import com.networknt.rule.Rule;
+import com.networknt.rule.RuleAssignment;
+import com.networknt.rule.RuleCondition;
 import com.networknt.rule.RuleConstants;
 import com.networknt.rule.RuleExecutor;
+import com.networknt.rule.RuleOperator;
 import com.networknt.service.SingletonServiceFactory;
+import com.networknt.utility.ConfigUtils;
 import com.networknt.utility.Constants;
 import io.undertow.Handlers;
 import io.undertow.io.UndertowInputStream;
@@ -131,6 +136,9 @@ public class AccessControlHandler implements MiddlewareHandler {
         RulePayload payload = new RulePayload();
         populateRuleEnginePayload(exchange, auditInfo, payload);
         boolean parsed = payload.hasStructuredBody();
+        var assignments = ruleExecutor.getEndpointRules();
+        var rules = ruleExecutor.getRules();
+        var engine = ruleExecutor.getRuleEngine();
         Map<String, Object> result = ruleExecutor.executeRules(endpoint, REQUEST_ACCESS, payload);
         if (result == null && config.isDefaultDeny()) {
             logger.error("Access control rule is missing and default deny is true for endpoint {}", endpoint);
@@ -138,8 +146,12 @@ public class AccessControlHandler implements MiddlewareHandler {
         } else if (result != null && !Boolean.TRUE.equals(result.get(RuleConstants.RESULT))) {
             logger.error(JsonMapper.toJson(result));
             sendDenial(exchange, ACCESS_CONTROL_ERROR, endpoint);
-        } else if (payload.invalidRuleLookup) {
+        } else if (payload.invalidRuleLookup || (result != null && payload.unsupportedComparison(endpoint, assignments, rules))) {
             deny(exchange, endpoint, "unsupported access rule lookup on the request payload or path parameters");
+        } else if (result != null && (engine != ruleExecutor.getRuleEngine() || rules != ruleExecutor.getRules()
+                || assignments != ruleExecutor.getEndpointRules())) {
+            // A reload may have changed the rules between inspection and execution.
+            deny(exchange, endpoint, "access rules changed during evaluation");
         } else if (payload.bodyRead && !parsed) {
             // A missing property can satisfy a negative condition. Verify absence before forwarding.
             forwardOnlyIfEmpty(exchange, endpoint);
@@ -156,10 +168,13 @@ public class AccessControlHandler implements MiddlewareHandler {
     // to membership checks, but reject positional reads that used to see a single string.
     public static final class PathArray extends ArrayDeque<Object> {
         private final RulePayload payload;
+        private final char separator;
 
-        private PathArray(List<?> items, RulePayload payload) {
+        private PathArray(List<?> items, RulePayload payload, Parameter parameter) {
             super(items);
             this.payload = payload;
+            separator = parameter != null && PathParameterStyle.is(parameter.getStyle(), PathParameterStyle.LABEL)
+                    && parameter.isExplode() ? '.' : ',';
         }
 
         @Override
@@ -181,7 +196,67 @@ public class AccessControlHandler implements MiddlewareHandler {
         private volatile boolean bodyRead;
         private volatile boolean invalidRuleLookup;
 
-        // A whole-object comparison must not silently switch from the wire format to Map.toString().
+        // Inspect the assigned conditions, since logging and rule evaluation both call toString().
+        private boolean unsupportedComparison(String endpoint, Map<String, Object> assignments, Map<String, Rule> rules) {
+            if (assignments == null || rules == null) return true;
+            Object assignment = endpointAssignment(endpoint, assignments);
+            if (!(assignment instanceof Map<?, ?> config) || !(config.get(REQUEST_ACCESS) instanceof List<?> ids)) {
+                return true;
+            }
+            for (Object id : ids) {
+                Rule rule = rules.get(RuleAssignment.ruleId(id));
+                if (rule == null) return true;
+                if (rule.getConditions() == null) continue;
+                for (RuleCondition condition : rule.getConditions()) {
+                    if (unsupportedComparison(condition)) return true;
+                }
+            }
+            return false;
+        }
+
+        // Match the executor's exact path and case-insensitive method fallback.
+        private static Object endpointAssignment(String endpoint, Map<String, Object> assignments) {
+            if (assignments.containsKey(endpoint)) return assignments.get(endpoint);
+            int separator = endpoint.lastIndexOf(ConfigUtils.DELIMITOR);
+            if (separator < 0) return null;
+            String prefix = endpoint.substring(0, separator + 1);
+            for (var entry : assignments.entrySet()) {
+                String key = entry.getKey();
+                if (key != null && key.startsWith(prefix) && key.equalsIgnoreCase(endpoint)) return entry.getValue();
+            }
+            return null;
+        }
+
+        private boolean unsupportedComparison(RuleCondition condition) {
+            String path = condition.getPropertyPath();
+            Object value = this;
+            if (path != null && !path.isEmpty()) {
+                if (!path.startsWith("pathParameters.") || !(super.get("pathParameters") instanceof Map<?, ?> parameters)) {
+                    return false;
+                }
+                String name = path.substring("pathParameters.".length());
+                // yaml-rule drops trailing empty components when it splits a property path.
+                while (name.endsWith(".")) name = name.substring(0, name.length() - 1);
+                value = parameters.get(name);
+            }
+            if (value instanceof PathArray array && condition.getConditionValues() != null) {
+                for (var operand : condition.getConditionValues()) {
+                    String text = operand.getConditionValue();
+                    if (operand.isExpression() || (text != null && text.indexOf(array.separator) >= 0)) return true;
+                }
+            }
+            if (value != this && !(value instanceof PathObject)) return false;
+            try {
+                return switch (RuleOperator.fromString(condition.getOperatorCode())) {
+                    case IS_NULL, IS_NOT_NULL -> false;
+                    case IS_EMPTY, IS_NOT_EMPTY, IS_BLANK, IS_NOT_BLANK -> value == this;
+                    default -> true;
+                };
+            } catch (IllegalArgumentException e) {
+                return true;
+            }
+        }
+
         private final class PathObject extends HashMap<Object, Object> {
             private final Set<String> declared;
 
@@ -193,8 +268,7 @@ public class AccessControlHandler implements MiddlewareHandler {
 
             @Override
             public String toString() {
-                invalidRuleLookup = true;
-                return "[path object redacted]";
+                return isEmpty() ? "" : "[path object redacted]";
             }
 
             @Override
@@ -216,7 +290,6 @@ public class AccessControlHandler implements MiddlewareHandler {
         // yaml-rule includes the payload string in lookup errors, for example First on an empty deque.
         @Override
         public String toString() {
-            invalidRuleLookup = true;
             return "[access control payload redacted]";
         }
 
@@ -369,7 +442,7 @@ public class AccessControlHandler implements MiddlewareHandler {
             if (value instanceof List<?> items) {
                 boolean matrix = parameter != null && PathParameterStyle.is(parameter.getStyle(), PathParameterStyle.MATRIX);
                 parameters.put(name, items.size() > 1 && !matrix && payload instanceof RulePayload rules
-                        ? new PathArray(items, rules) : new ArrayDeque<>(items));
+                        ? new PathArray(items, rules, parameter) : new ArrayDeque<>(items));
             } else if (value instanceof Map<?, ?> fields) {
                 parameters.put(name, payload instanceof RulePayload rules
                         ? rules.new PathObject(fields, parameter) : new HashMap<>(fields));
