@@ -14,6 +14,8 @@ paths:
       operationId: getPet
       summary: Get a pet
       description: Get a pet by its ID.
+      security:
+        - petstore_auth: [read:pets, admin:pets]
       parameters:
         - name: fields
           in: query
@@ -35,6 +37,8 @@ paths:
     delete:
       operationId: deletePet
       description: Delete a pet.
+      security:
+        - petstore_auth: [write:pets]
       responses:
         '204':
           description: The pet was deleted.
@@ -70,6 +74,16 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Pet' }
 components:
+  securitySchemes:
+    petstore_auth:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://auth.example.com/token
+          scopes:
+            read:pets: Read pets
+            write:pets: Change pets
+            admin:pets: Administer pets
   schemas:
     NewPet:
       type: object

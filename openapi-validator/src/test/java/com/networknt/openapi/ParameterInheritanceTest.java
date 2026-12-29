@@ -145,6 +145,15 @@ class ParameterInheritanceTest {
             GET    | items/;Mode=light                        |        |        | ERR11004
             GET    | items/;size=2                            |        |        | ERR11004
             GET    | items/;mode=light;size=                  |        |        | ERR11004
+            GET    | form-array?colors=1&colors=2             |        |        | repeated
+            GET    | form-array?colors=1,2                    |        |        | ERR11004
+            POST   | form-array?colors=a%2Cb&colors=c,d       |        |        | commas
+            GET    | form-object?filter=mode,light            |        |        | ERR11000
+            POST   | form-object?filter=ignored               |        |        | ERR11000
+            GET    | form-object?filter=ignored&mode=light    |        |        | defaultForm
+            GET    | default-form?mode=light                  |        |        | defaultForm
+            GET    | default-form                             |        |        | ERR11000
+            GET    | default-form?color=blue                  |        |        | ERR11004
             GET    | objects?mode=light                       |        |        | accepted
             GET    | objects?color=blue                       |        |        | ERR11004
             GET    | objects?mode=light&color=                |        |        | ERR11004
@@ -187,6 +196,9 @@ class ParameterInheritanceTest {
             switch (expected) {
                 case "emptyMode" -> assertEquals("accepted||null", response.body());
                 case "emptyModeWithSize" -> assertEquals("accepted||2", response.body());
+                case "repeated" -> assertEquals("accepted|[1, 2]|null|null|null", response.body());
+                case "commas" -> assertEquals("accepted|[a,b, c,d]|null|null|null", response.body());
+                case "defaultForm" -> assertEquals("accepted|null|{mode=light}|null|null", response.body());
                 case "parsed" -> assertEquals("accepted|[red, blue]|{mode=light}|[a, b]|null", response.body());
                 case "scalar" -> assertEquals("accepted|null|null|null|null", response.body());
                 case "tags" -> assertEquals("accepted|null|null|null|[red,blue, green]", response.body());
