@@ -38,24 +38,35 @@ public class QueryParameterDeserializer implements ParameterDeserializer{
 	public boolean isApplicable(HttpServerExchange exchange, Parameter parameter, Set<String> candidateParams) {
 		var query = exchange.getQueryParameters();
 		String name = parameter.getName();
-		if (query.get(name) != null) return true;
+		if (isExplodedFormObject(parameter)) {
+			var properties = parameter.getSchema().getProperties();
+			return properties != null && properties.keySet().stream().anyMatch(query::containsKey);
+		}
 
 		// Only deepObject uses a bracketed key as a substitute for the parameter name.
-		QueryParameterStyle style = QueryParameterStyle.of(parameter.getStyle());
-		if (style == QueryParameterStyle.DEEPOBJECT) return candidateParams.contains(name);
+		return query.containsKey(name) || (QueryParameterStyle.is(parameter.getStyle(), QueryParameterStyle.DEEPOBJECT)
+				&& candidateParams.contains(name));
+	}
 
-		// Exploded form objects are supplied as individual property names.
-		return style == QueryParameterStyle.FORM
+	public static boolean isExplodedFormObject(Parameter parameter) {
+		return QueryParameterStyle.is(parameter.getStyle(), QueryParameterStyle.FORM)
 				&& StyleParameterDeserializer.getValueType(parameter) == ValueType.OBJECT
-				&& parameter.isExplode()
-				&& parameter.getSchema().getProperties() != null
-				&& parameter.getSchema().getProperties().keySet().stream().anyMatch(query::containsKey);
+				&& QueryParameterStyle.FORM.getDeserializer().isExploded(parameter);
 	}
 }
 
 class FormStyleDeserializer implements StyleParameterDeserializer{
 	@Override
+	public boolean isExploded(Parameter parameter) {
+		// OpenAPI defaults explode to true for form, including the implicit query style.
+		return !Boolean.FALSE.equals(parameter.getExplode());
+	}
+
+	@Override
 	public Object deserialize(HttpServerExchange exchange, Parameter parameter, ValueType valueType, boolean exploade) {
+		if (exploade && valueType == ValueType.ARRAY) {
+			return List.copyOf(exchange.getQueryParameters().get(parameter.getName()));
+		}
 		if (exploade) {
 			Map<String, String> result = new HashMap<>();
 			for (String property : parameter.getSchema().getProperties().keySet()) {
@@ -84,7 +95,7 @@ class FormStyleDeserializer implements StyleParameterDeserializer{
 
 	@Override
 	public boolean isApplicable(ValueType valueType, boolean expload) {
-		return (valueType == ValueType.ARRAY && !expload) || valueType == ValueType.OBJECT;
+		return valueType == ValueType.ARRAY || valueType == ValueType.OBJECT;
 	}
 }
 

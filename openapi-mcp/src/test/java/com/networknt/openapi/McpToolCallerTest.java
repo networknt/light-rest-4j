@@ -47,7 +47,7 @@ class McpToolCallerTest {
             .build();
     private static final McpTool TOOL = new McpTool("listPets", "GET", "/pets/{petId}",
             List.of(new McpTool.Parameter("petId", "path"), new McpTool.Parameter("tags", "query"), new McpTool.Parameter("limit", "query"), new McpTool.Parameter("all", "query")),
-            false, Map.of());
+            false, Map.of(), List.of());
 
     static Stream<Arguments> missingTlsContext() {
         return Stream.of(

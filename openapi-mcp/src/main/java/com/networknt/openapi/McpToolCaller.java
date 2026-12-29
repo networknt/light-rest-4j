@@ -15,7 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
-import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -24,6 +24,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -34,10 +35,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Flow;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
@@ -49,14 +54,15 @@ final class McpToolCaller {
             "accept-encoding", "connection", "keep-alive", "te", "transfer-encoding", "trailer", "proxy-connection", "upgrade");
     // The most digits a number argument may have when written out in full, as Jackson's default maxNumberLength.
     private static final int MAX_NUMBER_DIGITS = 1000;
-    private static final ScheduledThreadPoolExecutor BODY_READ_WATCHDOG = new ScheduledThreadPoolExecutor(1, task -> {
-        Thread thread = new Thread(task, "openapi-mcp-body-read-watchdog");
+    // Cancels a backend call at the deadline of the request timeout.
+    private static final ScheduledThreadPoolExecutor DEADLINES = new ScheduledThreadPoolExecutor(1, task -> {
+        Thread thread = new Thread(task, "openapi-mcp-deadline");
         thread.setDaemon(true);
         return thread;
     });
 
     static {
-        BODY_READ_WATCHDOG.setRemoveOnCancelPolicy(true);
+        DEADLINES.setRemoveOnCancelPolicy(true);
     }
 
     private final HttpClient client;
@@ -112,69 +118,93 @@ final class McpToolCaller {
     }
 
     /**
-     * Calls the backend for a tool. Problems with the arguments, the backend response or the connection are returned
-     * as a tool result with isError true.
+     * Calls the backend for a tool, without holding a thread while the backend answers. Problems with the arguments,
+     * the backend response or the connection are returned as a tool result with isError true.
      *
      * @param tool      the tool
      * @param arguments the tool arguments
      * @param exchange  the MCP request, whose headers are forwarded
-     * @return the tool result
+     * @return the tool result, when the call completes; it never completes exceptionally
      */
-    Map<String, Object> call(McpTool tool, JsonNode arguments, HttpServerExchange exchange) {
+    CompletableFuture<Map<String, Object>> call(McpTool tool, JsonNode arguments, HttpServerExchange exchange) {
         HttpRequest request;
         try {
             request = request(tool, arguments, exchange);
         } catch (IllegalArgumentException e) {
-            return result(true, List.of(text(e.getMessage())));
+            return CompletableFuture.completedFuture(result(true, List.of(text(e.getMessage()))));
         }
-        try {
-            long deadline = System.nanoTime() + timeout.toNanos();
-            HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            byte[] body;
-            try (InputStream in = response.body()) {
-                body = readBody(in, deadline);
-            }
-            return result(response.statusCode(), response.headers().firstValue("Content-Type").orElse(null), body);
-        } catch (HttpTimeoutException e) {
-            return failure("timed out");
-        } catch (IOException e) {
-            return failure(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return failure("interrupted");
-        }
+        CompletableFuture<HttpResponse<byte[]>> response = client.sendAsync(request, info -> new LimitedBody(maxResponseBodySize + 1));
+        // The JDK HttpClient stops its request timeout once the response headers arrive, so a backend that stalls
+        // after them is cancelled at the deadline, which also ends the exchange.
+        ScheduledFuture<?> deadline = DEADLINES.schedule(() -> response.cancel(true), timeout.toNanos(), TimeUnit.NANOSECONDS);
+        return response.handle((r, e) -> {
+            deadline.cancel(false);
+            if (e == null) return result(r.statusCode(), r.headers().firstValue("Content-Type").orElse(null), r.body());
+            return failure(e instanceof CompletionException && e.getCause() != null ? e.getCause() : e);
+        });
     }
 
     /**
-     * Reads a response body, up to one byte over the size limit, before the deadline of the request timeout. The
-     * JDK 25 HttpClient stops its request timeout once the response headers arrive, so a backend that stalls after
-     * them would block the read, and the worker thread, with no end. At the deadline, the stream is closed, which
-     * ends a read that is still blocked.
+     * The tool result for a failed backend call.
      *
-     * @param in       the response body
-     * @param deadline the deadline, in System.nanoTime() terms
-     * @return the body, read up to one byte over the size limit
-     * @throws HttpTimeoutException if the deadline passed before the body was read
-     * @throws IOException          if the body cannot be read
+     * @param e the reason: a cancellation at the deadline, a timeout, or an I/O failure
+     * @return the tool result
      */
-    private byte[] readBody(InputStream in, long deadline) throws IOException {
-        AtomicBoolean timedOut = new AtomicBoolean();
-        ScheduledFuture<?> watchdog = BODY_READ_WATCHDOG.schedule(() -> {
-            timedOut.set(true);
-            try {
-                in.close();
-            } catch (IOException ignored) {
-                // The read fails either way.
+    private static Map<String, Object> failure(Throwable e) {
+        if (e instanceof CancellationException || e instanceof HttpTimeoutException) return failure("timed out");
+        return failure(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+    }
+
+    /**
+     * Collects a backend response body up to one byte over the size limit, then stops reading it.
+     */
+    private static final class LimitedBody implements HttpResponse.BodySubscriber<byte[]> {
+        private final int limit;
+        private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+        private final CompletableFuture<byte[]> result = new CompletableFuture<>();
+        private Flow.Subscription subscription;
+
+        /**
+         * @param limit the most bytes to collect
+         */
+        LimitedBody(int limit) {
+            this.limit = limit;
+        }
+
+        @Override
+        public CompletionStage<byte[]> getBody() {
+            return result;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            this.subscription = subscription;
+            subscription.request(1);
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> buffers) {
+            for (ByteBuffer buffer : buffers) {
+                byte[] bytes = new byte[Math.min(buffer.remaining(), limit - body.size())];
+                buffer.get(bytes);
+                body.writeBytes(bytes);
             }
-        }, Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-        try {
-            return in.readNBytes(maxResponseBodySize + 1);
-        } catch (IOException e) {
-            // On JDK 26 and later, the HttpClient's own timeout can close the stream first.
-            if (timedOut.get() || e.getCause() instanceof HttpTimeoutException) throw new HttpTimeoutException("request timed out");
-            throw e;
-        } finally {
-            watchdog.cancel(false);
+            if (body.size() < limit) {
+                subscription.request(1);
+                return;
+            }
+            subscription.cancel();
+            result.complete(body.toByteArray());
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            result.completeExceptionally(throwable);
+        }
+
+        @Override
+        public void onComplete() {
+            result.complete(body.toByteArray());
         }
     }
 

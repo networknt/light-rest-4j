@@ -96,6 +96,34 @@ paths:
           schema: *filterSchema
       responses:
         '200': {description: OK}
+  /default-form:
+    parameters:
+      - {in: query, name: filter, required: true, style: form, schema: *filterSchema}
+    get:
+      responses:
+        '200': {description: OK}
+  /form-array:
+    parameters:
+      - {in: query, name: colors, required: true, schema: {type: array, items: {type: integer}}}
+    get:
+      responses:
+        '200': {description: OK}
+    post:
+      parameters:
+        - {in: query, name: colors, style: form, explode: true, schema: {type: array, items: {type: string}}}
+      responses:
+        '200': {description: OK}
+  /form-object:
+    parameters:
+      - {in: query, name: filter, required: true, style: form, schema: &optionalFields {type: object, properties: {mode: {type: string}}}}
+    get:
+      responses:
+        '200': {description: OK}
+    post:
+      parameters:
+        - {in: query, name: filter, required: true, style: form, explode: true, schema: *optionalFields}
+      responses:
+        '200': {description: OK}
   /brackets:
     parameters:
       - {in: query, name: colors, style: form, explode: false, schema: &strings {type: array, minItems: 2, items: {type: string}}}
