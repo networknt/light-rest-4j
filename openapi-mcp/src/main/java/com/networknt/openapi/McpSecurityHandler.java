@@ -37,7 +37,10 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 
 /**
  * Authenticates MCP requests by JSON-RPC method, in the chain in front of {@link OpenApiMcpHandler}, in place of a
@@ -60,6 +63,7 @@ public class McpSecurityHandler implements MiddlewareHandler {
     static final String STATUS_MISSING_AUTH_TOKEN = "ERR10002";
     static final String STATUS_AUTH_TOKEN_SCOPE_MISMATCH = "ERR10005";
     static final String STATUS_CONFIG_PROPERTY_MISSING = "ERR10057";
+    private static final String VERIFIER_UNAVAILABLE = "ERR10100";
     private static final String TOOLS_CALL = "tools/call";
     // The JWT cache key prefix of a rule, so that a token verified for one rule is not taken from the cache for another.
     private static final String CACHE_PREFIX = "/mcp#";
@@ -98,8 +102,13 @@ public class McpSecurityHandler implements MiddlewareHandler {
     // The JWT cache key prefix of each rule.
     private final Map<McpMethodAuth, String> cachePrefixes = new HashMap<>();
     private record SecurityState(SecurityConfig settings, Verifier verifier) { }
+    private record FailedReload(SecurityConfig settings, long failedAt) { }
 
     private final Function<SecurityConfig, Verifier> verifierFactory;
+    private final LongSupplier nanoTime;
+    private final AtomicBoolean rebuilding = new AtomicBoolean();
+    // Only the thread holding the rebuild flag accesses the failure.
+    private FailedReload failure;
     private volatile SecurityState security;
 
     /**
@@ -127,6 +136,10 @@ public class McpSecurityHandler implements MiddlewareHandler {
      * Loads the tools and creates a verifier for each security configuration generation.
      */
     McpSecurityHandler(McpSecurityConfig config, Function<SecurityConfig, Verifier> verifierFactory) {
+        this(config, verifierFactory, System::nanoTime);
+    }
+
+    McpSecurityHandler(McpSecurityConfig config, Function<SecurityConfig, Verifier> verifierFactory, LongSupplier nanoTime) {
         this.config = config;
         OpenApiMcpConfig mcpConfig = OpenApiMcpConfig.load();
         for (McpTool tool : McpToolFactory.create(OpenApiMcpHandler.loadSpec(), mcpConfig.getEndpoints())) {
@@ -135,7 +148,9 @@ public class McpSecurityHandler implements MiddlewareHandler {
         List<McpMethodAuth> rules = config.getMethodAuths();
         for (int i = 0; i < rules.size(); i++) cachePrefixes.put(rules.get(i), CACHE_PREFIX + i);
         this.verifierFactory = verifierFactory;
-        securityState();
+        this.nanoTime = nanoTime;
+        SecurityConfig settings = SecurityConfig.load();
+        security = new SecurityState(settings, verifierFactory.apply(settings));
         logger.info("McpSecurityHandler rules {}; tool scopes {}", rules.stream().map(McpSecurityHandler::describe).toList(),
                 tools.values().stream().map(tool -> tool.name() + "=" + tool.scopes()).toList());
     }
@@ -164,13 +179,28 @@ public class McpSecurityHandler implements MiddlewareHandler {
 
     private SecurityState securityState() {
         SecurityState current = security;
-        if (current != null && current.settings() == SecurityConfig.load()) return current;
-        synchronized (this) {
+        if (current.settings() == SecurityConfig.load()) return current;
+        if (!rebuilding.compareAndSet(false, true)) return null;
+        try {
             SecurityConfig settings = SecurityConfig.load();
-            if (security == null || security.settings() != settings) {
-                security = new SecurityState(settings, verifierFactory.apply(settings));
+            if (security.settings() == settings) return security;
+            if (failure != null && failure.settings() == settings
+                    && nanoTime.getAsLong() - failure.failedAt() < TimeUnit.SECONDS.toNanos(30)) return null;
+
+            Verifier replacement;
+            try {
+                replacement = verifierFactory.apply(settings);
+            } catch (RuntimeException e) {
+                failure = new FailedReload(settings, nanoTime.getAsLong());
+                logger.error("MCP JWT verifier rebuild failed. Retrying in 30 seconds.", e);
+                return null;
             }
+            if (SecurityConfig.load() != settings) return null;
+            security = new SecurityState(settings, replacement);
+            failure = null;
             return security;
+        } finally {
+            rebuilding.set(false);
         }
     }
 
@@ -218,7 +248,9 @@ public class McpSecurityHandler implements MiddlewareHandler {
         }
         Status status = authenticate(exchange, rule);
         if (status != null) {
-            challenge(exchange, STATUS_MISSING_AUTH_TOKEN.equals(status.getCode()) ? null : "invalid_token", null);
+            if (!VERIFIER_UNAVAILABLE.equals(status.getCode())) {
+                challenge(exchange, STATUS_MISSING_AUTH_TOKEN.equals(status.getCode()) ? null : "invalid_token", null);
+            }
         } else if (TOOLS_CALL.equals(method) && rule.isVerifyScopes()) {
             status = verifyScopes(exchange, message.path("params").path("name"));
         }
@@ -327,6 +359,7 @@ public class McpSecurityHandler implements MiddlewareHandler {
         String jwt = TokenVerifier.getTokenFromAuthorization(exchange.getRequestHeaders().getFirst(Headers.AUTHORIZATION));
         if (jwt == null) return new Status(STATUS_MISSING_AUTH_TOKEN);
         SecurityState current = securityState();
+        if (current == null) return new Status(VERIFIER_UNAVAILABLE);
         Verification verification = verify(jwt, rule, exchange.getRequestPath(), current.verifier());
         if (verification.status() != null) return verification.status();
         try {
