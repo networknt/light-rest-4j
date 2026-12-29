@@ -134,8 +134,8 @@ public class AccessControlHandler implements MiddlewareHandler {
             return;
         }
 
-        if (hasConflictingPathValues(exchange, auditInfo)) {
-            deny(exchange, endpoint, "conflicting route and path parameter values");
+        if (hasConflictingRouteValues(exchange, auditInfo)) {
+            deny(exchange, endpoint, "conflicting route parameter values");
             return;
         }
 
@@ -461,11 +461,23 @@ public class AccessControlHandler implements MiddlewareHandler {
         return value.substring(0, end).replaceAll("[^!-~]", "_");
     }
 
-    private static boolean hasConflictingPathValues(HttpServerExchange exchange, Map<String, Object> auditInfo) {
+    private static boolean hasConflictingRouteValues(HttpServerExchange exchange, Map<String, Object> auditInfo) {
+        var match = exchange.getAttachment(PathTemplateMatch.ATTACHMENT_KEY);
+        if (match != null) {
+            // light-4j also appends route captures to the query map for legacy rules.
+            var query = exchange.getQueryParameters();
+            for (var capture : match.getParameters().entrySet()) {
+                var supplied = query.get(capture.getKey());
+                if (supplied == null) continue;
+                for (String value : supplied) {
+                    if (!capture.getValue().equals(value)) return true;
+                }
+            }
+        }
+
         // Undertow collects matrix values before the router appends its captures to the same deques.
         var values = exchange.getPathParameters();
         if (values.isEmpty()) return false;
-        var match = exchange.getAttachment(PathTemplateMatch.ATTACHMENT_KEY);
         var parsed = OpenApiHandler.getPathParameters(exchange, true);
         var operation = auditInfo.get(Constants.OPENAPI_OPERATION_STRING) instanceof OpenApiOperation op ? op : null;
         var declarations = operation == null ? null : EffectiveParameters.resolve(exchange, operation);

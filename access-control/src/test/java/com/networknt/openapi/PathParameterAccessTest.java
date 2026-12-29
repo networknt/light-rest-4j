@@ -73,6 +73,9 @@ class PathParameterAccessTest {
         rules.put("alias", rule("alias", "mode.First", "notEquals", "a,b"));
         rules.put("legacy", rule("legacy", "options.First", "notEquals", "mode,blocked"));
         rules.put("last", rule("last", "tags.Last", "equals", "b,c"));
+        var queryRule = rule("query", null, "equals", "42");
+        queryRule.getConditions().iterator().next().setPropertyPath("queryParameters.id.First");
+        rules.put("query", queryRule);
         rules.put("ordinary", rule("ordinary", "id.First", "equals", "42"));
         rules.put("first", rule("first", "ids.First", "notContains", "secret"));
         rules.put("label", rule("label", "ids.Last", "notContains", "secret"));
@@ -120,6 +123,7 @@ class PathParameterAccessTest {
         endpoints.put("/api/legacy/{options}@get", Map.of("req-acc", List.of("legacy")));
         endpoints.put("/api/mixed/{id}/{tags}@get", Map.of("req-acc", List.of("last")));
         endpoints.put("/api/uncaptured/{id}@get", Map.of("req-acc", List.of("ordinary")));
+        endpoints.put("/query/{id}@get", Map.of("req-acc", List.of("query")));
         endpoints.put("/api/ordinary/{id}@get", Map.of("req-acc", List.of("ordinary")));
         endpoints.put("/api/items/{ids}@get", Map.of("req-acc", List.of("first")));
         endpoints.put("/api/label/{ids}@get", Map.of("req-acc", List.of("label")));
@@ -174,6 +178,13 @@ class PathParameterAccessTest {
         }).get("/api/mixed/{id}/", exchange -> {
             exchange.addPathParam("id", exchange.getAttachment(PathTemplateMatch.ATTACHMENT_KEY).getParameters().get("id"));
             api.handleRequest(exchange);
+        }).get("/query/{id}", exchange -> {
+            // Mirror light-4j's compatibility alias after caller-supplied query values.
+            String id = exchange.getAttachment(PathTemplateMatch.ATTACHMENT_KEY).getParameters().get("id");
+            exchange.addQueryParam("id", id);
+            exchange.addPathParam("id", id);
+            exchange.putAttachment(AttachmentConstants.AUDIT_INFO, new HashMap<>(Map.of(Constants.ENDPOINT_STRING, "/query/{id}@get")));
+            access.handleRequest(exchange);
         }).get("/raw/{id}", exchange -> {
             exchange.addPathParam("id", exchange.getAttachment(PathTemplateMatch.ATTACHMENT_KEY).getParameters().get("id"));
             exchange.putAttachment(AttachmentConstants.AUDIT_INFO, new HashMap<>(Map.of(Constants.ENDPOINT_STRING, "/api/ordinary/{id}@get")));
@@ -259,6 +270,9 @@ class PathParameterAccessTest {
                 arguments("legacy/;options=mode,blocked", "options", Map.of("mode", "blocked"), 403),
                 arguments("mixed/42/;tags=a,b%2Cc", "tags", List.of("a", "b,c"), 200),
                 arguments("mixed/42/;tags=a,b,c", "tags", List.of("a", "b", "c"), 403),
+                arguments("/query/42?view=full", "id", List.of("42"), 200),
+                arguments("/query/42?id=42", "id", List.of("42"), 200),
+                arguments("/query/99", "id", List.of("99"), 403),
                 arguments("/raw/42", "id", List.of("42"), 200),
                 arguments("/raw/43", "id", List.of("43"), 403),
                 arguments("ordinary/42;view=full", "id", List.of("42"), 200),
@@ -267,7 +281,8 @@ class PathParameterAccessTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ordinary/99;id=42", "/raw/99;id=42", "ordinary/42;id=99",
+    @ValueSource(strings = {"/query/99?id=42", "/query/42?id=42&id=99", "ordinary/42?id=99",
+            "ordinary/99;id=42", "/raw/99;id=42", "ordinary/42;id=99",
             "scalar/99;code=42", "uncaptured/99;id=42", "mixed/99/;tags=a,b%2Cc;id=42"})
     void rejectsConflictingRouteValuesBeforeRuleEvaluation(String path) throws Exception {
         var request = HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(5)).build();
