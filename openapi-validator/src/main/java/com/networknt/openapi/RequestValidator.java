@@ -168,23 +168,29 @@ public class RequestValidator {
         var template = operation.getPathString();
         var parsed = OpenApiHandler.getPathParameters(exchange, true);
         for (int i = 0; i < template.parts().size(); i++) {
-            if (!template.isParam(i)) continue;
-            String name = template.paramName(i);
-            Parameter parameter = parameters.path(name);
-            if (parameter == null) continue;
-            var schema = parameterSchema(parameter);
-            if (schema == null) continue;
-            Object value = parsed.get(name);
-            if (value == null) {
-                PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
-                if (style == null) style = PathParameterStyle.SIMPLE;
-                value = style.deserializeRawSegment(exchange, parameter, requestPath.part(i));
-                if (value == null) {
-                    return new Status(SchemaValidator.VALIDATOR_SCHEMA, "Missing path parameter: " + name);
-                }
+            if (!template.part(i).contains("{")) continue;
+            var captures = PathSegmentTemplate.match(template.part(i), requestPath.part(i));
+            if (captures == null) {
+                return new Status(SchemaValidator.VALIDATOR_SCHEMA, "Path does not match " + template.original());
             }
-            Status status = validateValue(value, schema, name);
-            if (status != null) return status;
+            for (var capture : captures) {
+                String name = capture.name();
+                Parameter parameter = parameters.path(name);
+                if (parameter == null) continue;
+                var schema = parameterSchema(parameter);
+                if (schema == null) continue;
+                Object value = parsed.get(name);
+                if (value == null) {
+                    PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
+                    if (style == null) style = PathParameterStyle.SIMPLE;
+                    value = style.deserializeRawSegment(exchange, parameter, capture.rawValue());
+                    if (value == null) {
+                        return new Status(SchemaValidator.VALIDATOR_SCHEMA, "Missing path parameter: " + name);
+                    }
+                }
+                Status status = validateValue(value, schema, name);
+                if (status != null) return status;
+            }
         }
         return null;
     }
