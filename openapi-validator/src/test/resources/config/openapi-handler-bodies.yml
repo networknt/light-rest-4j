@@ -1,0 +1,3 @@
+multipleSpec: true
+pathSpecMapping:
+  /api: request-bodies

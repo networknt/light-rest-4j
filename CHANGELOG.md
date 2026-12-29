@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- With body handling and validation enabled, empty requests to operations with `requestBody.required: true` now return HTTP 400 (`ERR11014`), including requests with a non-JSON or missing Content-Type. See [#144](https://github.com/networknt/light-rest-4j/issues/144).
+
 - MCP tool input schemas now list a header once when its operation and path declarations differ only in case. Use the operation's spelling, schema and required flag. See [#479](https://github.com/networknt/light-rest-4j/issues/479).
 
 - Access control now returns HTTP 403 before evaluating rules when path values conflict with a route identifier. Use distinct names for route identifiers and matrix parameters. See [#504](https://github.com/networknt/light-rest-4j/issues/504).
