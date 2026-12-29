@@ -138,8 +138,8 @@ public class AccessControlHandler implements MiddlewareHandler {
         } else if (result != null && !Boolean.TRUE.equals(result.get(RuleConstants.RESULT))) {
             logger.error(JsonMapper.toJson(result));
             sendDenial(exchange, ACCESS_CONTROL_ERROR, endpoint);
-        } else if (payload.invalidPathLookup) {
-            deny(exchange, endpoint, "use a field name instead of First or Last on a path object");
+        } else if (payload.invalidRuleLookup) {
+            deny(exchange, endpoint, "unsupported access rule lookup on the request payload or path parameters");
         } else if (payload.bodyRead && !parsed) {
             // A missing property can satisfy a negative condition. Verify absence before forwarding.
             forwardOnlyIfEmpty(exchange, endpoint);
@@ -152,13 +152,36 @@ public class AccessControlHandler implements MiddlewareHandler {
         return HttpMethod.resolve(exchange.getRequestMethod().toString().toUpperCase(Locale.ROOT));
     }
 
+    // yaml-rule invokes public getters reflectively. Keep the full collection available
+    // to membership checks, but reject positional reads that used to see a single string.
+    public static final class PathArray extends ArrayDeque<Object> {
+        private final RulePayload payload;
+
+        private PathArray(List<?> items, RulePayload payload) {
+            super(items);
+            this.payload = payload;
+        }
+
+        @Override
+        public Object getFirst() {
+            payload.invalidRuleLookup = true;
+            return super.getFirst();
+        }
+
+        @Override
+        public Object getLast() {
+            payload.invalidRuleLookup = true;
+            return super.getLast();
+        }
+    }
+
     // yaml-rule resolves property paths with Map.get. Observe the actual parallel evaluations
     // so a config reload cannot change the assigned rules between inspection and execution.
     private static final class RulePayload extends HashMap<String, Object> {
         private volatile boolean bodyRead;
-        private volatile boolean invalidPathLookup;
+        private volatile boolean invalidRuleLookup;
 
-        // A negative comparison against a retired deque accessor must not succeed on null.
+        // A whole-object comparison must not silently switch from the wire format to Map.toString().
         private final class PathObject extends HashMap<Object, Object> {
             private final Set<String> declared;
 
@@ -166,6 +189,12 @@ public class AccessControlHandler implements MiddlewareHandler {
                 super(fields);
                 var schema = parameter == null ? null : parameter.getSchema();
                 declared = schema == null || schema.getProperties() == null ? Set.of() : schema.getProperties().keySet();
+            }
+
+            @Override
+            public String toString() {
+                invalidRuleLookup = true;
+                return "[path object redacted]";
             }
 
             @Override
@@ -178,7 +207,7 @@ public class AccessControlHandler implements MiddlewareHandler {
                 // Only the schema can establish that First or Last is an actual object field.
                 if (key instanceof String field && ("First".equalsIgnoreCase(field) || "Last".equalsIgnoreCase(field))
                         && !declared.contains(field)) {
-                    invalidPathLookup = true;
+                    invalidRuleLookup = true;
                 }
                 return super.getOrDefault(key, fallback);
             }
@@ -187,6 +216,7 @@ public class AccessControlHandler implements MiddlewareHandler {
         // yaml-rule includes the payload string in lookup errors, for example First on an empty deque.
         @Override
         public String toString() {
+            invalidRuleLookup = true;
             return "[access control payload redacted]";
         }
 
@@ -332,35 +362,44 @@ public class AccessControlHandler implements MiddlewareHandler {
         if (parsed.isEmpty()) return exchange.getPathParameters();
 
         Map<String, Object> parameters = new HashMap<>(exchange.getPathParameters());
-        var declarations = auditInfo.get(Constants.OPENAPI_OPERATION_STRING) instanceof OpenApiOperation operation
-                ? EffectiveParameters.resolve(exchange, operation) : null;
+        var operation = auditInfo.get(Constants.OPENAPI_OPERATION_STRING) instanceof OpenApiOperation op ? op : null;
+        var declarations = operation == null ? null : EffectiveParameters.resolve(exchange, operation);
         parsed.forEach((name, value) -> {
-            // yaml-rule resolves First and Last on deques, but only numeric indexes on lists.
+            var parameter = declarations == null ? null : declarations.path(name);
             if (value instanceof List<?> items) {
-                parameters.put(name, new ArrayDeque<>(items));
+                boolean matrix = parameter != null && PathParameterStyle.is(parameter.getStyle(), PathParameterStyle.MATRIX);
+                parameters.put(name, items.size() > 1 && !matrix && payload instanceof RulePayload rules
+                        ? new PathArray(items, rules) : new ArrayDeque<>(items));
             } else if (value instanceof Map<?, ?> fields) {
-                var parameter = declarations == null ? null : declarations.path(name);
                 parameters.put(name, payload instanceof RulePayload rules
                         ? rules.new PathObject(fields, parameter) : new HashMap<>(fields));
-                if (parameter != null && PathParameterStyle.is(parameter.getStyle(), PathParameterStyle.MATRIX)
-                        && parameter.isExplode()) {
-                    updateMatrixAliases(parameters, declarations, fields);
-                }
             } else {
                 parameters.put(name, new ArrayDeque<>(List.of(value)));
             }
         });
+        if (operation != null) {
+            updateMatrixAliases(parameters, declarations, operation.getPathString(), parsed);
+        }
         return parameters;
     }
 
-    // Undertow also exposes exploded fields by name. Never replace another declared path parameter.
+    // The parsed map and declaration order can differ from the order of segments in the URL.
     private static void updateMatrixAliases(Map<String, Object> parameters, EffectiveParameters declarations,
-                                            Map<?, ?> fields) {
-        fields.forEach((key, item) -> {
-            if (key instanceof String field && parameters.containsKey(field) && declarations.path(field) == null) {
-                parameters.put(field, new ArrayDeque<>(List.of(item)));
-            }
-        });
+                                            NormalisedPath template, Map<String, ?> parsed) {
+        Map<String, Deque<Object>> aliases = new HashMap<>();
+        for (int i = 0; i < template.parts().size(); i++) {
+            if (!template.isParam(i)) continue;
+            String name = template.paramName(i);
+            var parameter = declarations.path(name);
+            if (parameter == null || !PathParameterStyle.is(parameter.getStyle(), PathParameterStyle.MATRIX)
+                    || !parameter.isExplode() || !(parsed.get(name) instanceof Map<?, ?> fields)) continue;
+            fields.forEach((key, item) -> {
+                if (key instanceof String field && parameters.containsKey(field) && declarations.path(field) == null) {
+                    aliases.computeIfAbsent(field, ignored -> new ArrayDeque<>()).addLast(item);
+                }
+            });
+        }
+        parameters.putAll(aliases);
     }
 
     /**
