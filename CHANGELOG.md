@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Access control now returns HTTP 403 before evaluating rules when path values conflict with a route identifier. Use distinct names for route identifiers and matrix parameters. See [#504](https://github.com/networknt/light-rest-4j/issues/504).
+- **Before upgrading** — **Security fix for an access-control bypass.** In versions 2.1.1 through 2.5.0 and the 2.5.1 release source, a conflicting matrix or query value could cause a rule to authorize a different resource from the one selected by the router. This includes rules that read route identifiers through `queryParameters`. Access control now returns HTTP 403 before rule evaluation when any such value conflicts with a route identifier. Use distinct names for unrelated query or matrix parameters. See [#504](https://github.com/networknt/light-rest-4j/issues/504).
 
 - **Before upgrading**, check form query parameters that omit `explode`. They now default to `true`, including inherited parameters and queries with no explicit style. Send arrays as `?ids=1&ids=2`. A comma stays inside one item, so `?ids=1,2` fails integer-array validation. Send object properties as `?mode=light`. A required exploded object needs at least one declared property. Set `explode: false` to keep comma-separated arrays and objects such as `?filter=mode,light`.
 
