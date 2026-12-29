@@ -96,6 +96,12 @@ paths:
           schema: *filterSchema
       responses:
         '200': {description: OK}
+  /default-form:
+    parameters:
+      - {in: query, name: filter, required: true, style: form, schema: *filterSchema}
+    get:
+      responses:
+        '200': {description: OK}
   /brackets:
     parameters:
       - {in: query, name: colors, style: form, explode: false, schema: &strings {type: array, minItems: 2, items: {type: string}}}

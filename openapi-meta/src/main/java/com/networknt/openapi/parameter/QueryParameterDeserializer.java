@@ -47,13 +47,19 @@ public class QueryParameterDeserializer implements ParameterDeserializer{
 		// Exploded form objects are supplied as individual property names.
 		return style == QueryParameterStyle.FORM
 				&& StyleParameterDeserializer.getValueType(parameter) == ValueType.OBJECT
-				&& parameter.isExplode()
+				&& style.getDeserializer().isExploded(parameter)
 				&& parameter.getSchema().getProperties() != null
 				&& parameter.getSchema().getProperties().keySet().stream().anyMatch(query::containsKey);
 	}
 }
 
 class FormStyleDeserializer implements StyleParameterDeserializer{
+	@Override
+	public boolean isExploded(Parameter parameter) {
+		// OpenAPI defaults explode to true for form, including the implicit query style.
+		return !Boolean.FALSE.equals(parameter.getExplode());
+	}
+
 	@Override
 	public Object deserialize(HttpServerExchange exchange, Parameter parameter, ValueType valueType, boolean exploade) {
 		if (exploade) {

@@ -24,15 +24,19 @@ public interface StyleParameterDeserializer {
 		return null;
 	}
 
+	default boolean isExploded(Parameter parameter) {
+		return parameter.isExplode();
+	}
+
 	default Object deserialize(HttpServerExchange exchange, Parameter parameter) {
 		ValueType valueType = getValueType(parameter);
-		boolean exploade = parameter.isExplode();
+		boolean explode = isExploded(parameter);
 
-		if (!isApplicable(valueType, exploade)) {
+		if (!isApplicable(valueType, explode)) {
 			return null;
 		}
 
-		return deserialize(exchange, parameter, valueType, exploade);
+		return deserialize(exchange, parameter, valueType, explode);
 	}
 
 	Object deserialize(HttpServerExchange exchange, Parameter parameter, ValueType valueType, boolean exploade);
