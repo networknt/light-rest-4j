@@ -1,0 +1,4 @@
+multipleSpec: true
+ignoreInvalidPath: false
+pathSpecMapping:
+  /api: rule-paths
