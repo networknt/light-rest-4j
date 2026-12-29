@@ -69,3 +69,27 @@ paths:
     parameters:
       - {in: path, name: code, required: true, style: matrix, schema: {type: string}}
     get: *ok
+  /span/{ids}:
+    parameters: *ids
+    get: *ok
+  /labelSpan/{ids}:
+    parameters:
+      - {in: path, name: ids, required: true, style: label, explode: true, schema: *array}
+    get: *ok
+  /present/{options}:
+    parameters: &presence
+      - {in: path, name: options, required: true, schema: *options}
+    get: *ok
+  /nonempty/{options}:
+    parameters: &matrixObject
+      - {in: path, name: options, required: true, style: matrix, explode: false, schema: *options}
+    get: *ok
+  /nonblank/{options}:
+    parameters: *matrixObject
+    get: *ok
+  /logged/{options}:
+    parameters: *presence
+    get: *ok
+  /changed/{options}:
+    parameters: *presence
+    get: *ok

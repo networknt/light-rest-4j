@@ -1,5 +1,7 @@
 package com.networknt.openapi;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
 import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.rule.MultiThreadRuleExecutor;
 import com.networknt.rule.Rule;
@@ -17,6 +19,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -76,7 +79,21 @@ class PathParameterAccessTest {
         rules.put("pair", rule("pair", "mode", "notContains", "blocked"));
         rules.put("whole", rule("whole", "options", "notContains", "mode,blocked"));
         rules.put("payload", rule("payload", null, "notContains", "private-test-value"));
-        var executor = new MultiThreadRuleExecutor(rules, new RuleEngine(rules, null)) {};
+        rules.put("span", rule("span", "ids", "notContains", "a,secret"));
+        rules.put("labelSpan", rule("labelSpan", "ids", "notContains", ".a.secret"));
+        rules.put("present", rule("present", "options", "isNotNull", ""));
+        rules.put("nonempty", rule("nonempty", "options", "isNotEmpty", ""));
+        rules.put("nonblank", rule("nonblank", "options", "isNotBlank", ""));
+        var executor = new MultiThreadRuleExecutor(rules, new RuleEngine(rules, null)) {
+            @Override
+            public Map<String, Object> executeRules(String endpoint, String type, Map<String, Object> payload) {
+                var result = super.executeRules(endpoint, type, payload);
+                if (endpoint.startsWith("/api/changed/")) {
+                    setEndpointRules(new HashMap<>(getEndpointRules()));
+                }
+                return result;
+            }
+        };
         var endpoints = new HashMap<String, Object>();
         endpoints.put("/api/scalar/{code}@get", Map.of("req-acc", List.of("scalar")));
         endpoints.put("/api/array/{tags}@get", Map.of("req-acc", List.of("array")));
@@ -94,12 +111,23 @@ class PathParameterAccessTest {
         endpoints.put("/api/pair/{left}/and/{right}@get", Map.of("req-acc", List.of("pair")));
         endpoints.put("/api/simple/{options}@get", Map.of("req-acc", List.of("whole")));
         endpoints.put("/api/payload/{code}@get", Map.of("req-acc", List.of("payload")));
+        endpoints.put("/api/span/{ids}@get", Map.of("req-acc", List.of("span")));
+        endpoints.put("/api/labelSpan/{ids}@get", Map.of("req-acc", List.of("labelSpan")));
+        endpoints.put("/api/logged/{options}@get", Map.of("req-acc", List.of("present")));
+        endpoints.put("/api/present/{options}@GET", Map.of("req-acc", List.of(Map.of("ruleId", "present"))));
+        endpoints.put("/api/changed/{options}@get", Map.of("req-acc", List.of("present")));
+        endpoints.put("/api/nonempty/{options}@get", Map.of("req-acc", List.of("nonempty")));
+        endpoints.put("/api/nonblank/{options}@get", Map.of("req-acc", List.of("nonblank")));
         executor.setEndpointRules(endpoints);
         var access = new AccessControlHandler(executor) {
             @Override
             protected void populateRuleEnginePayload(HttpServerExchange exchange, Map<String, Object> audit,
                                                       Map<String, Object> payload) {
                 super.populateRuleEnginePayload(exchange, audit, payload);
+                // A handler may log the redacted payload before rule evaluation.
+                if (exchange.getRequestPath().contains("/logged/")) {
+                    LoggerFactory.getLogger(PathParameterAccessTest.class).debug("Payload {}", payload);
+                }
                 payloadRef.set(payload);
                 ruleInput.set((Map<?, ?>) payload.get("pathParameters"));
             }
@@ -145,6 +173,15 @@ class PathParameterAccessTest {
 
     static Stream<Arguments> requests() {
         return Stream.of(
+                arguments("span/a,secret", "ids", List.of("a", "secret"), 403),
+                arguments("labelSpan/.a.secret", "ids", List.of("a", "secret"), 403),
+                arguments("logged/mode,light", "options", Map.of("mode", "light"), 200),
+                arguments("changed/mode,light", "options", Map.of("mode", "light"), 403),
+                arguments("present/mode,light", "options", Map.of("mode", "light"), 200),
+                arguments("nonempty/;options=mode,light", "options", Map.of("mode", "light"), 200),
+                arguments("nonempty/;options", "options", Map.of(), 403),
+                arguments("nonblank/;options", "options", Map.of(), 403),
+                arguments("nonblank/;options=mode,light", "options", Map.of("mode", "light"), 200),
                 arguments("items/a,secret", "ids", List.of("a", "secret"), 403),
                 arguments("items/a,b", "ids", List.of("a", "b"), 403),
                 arguments("items/a", "ids", List.of("a"), 200),
@@ -188,8 +225,17 @@ class PathParameterAccessTest {
     void authorizesTheServiceValue(String path, String name, Object expected, int status) {
         var request = HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(5))
                 .header("X-Test-Private", "private-test-value").build();
-        assertAll(() -> check(http1, request, name, expected, status),
-                () -> check(http2, request, name, expected, status));
+        var trace = (Logger) LoggerFactory.getLogger("rule.trace");
+        Level previous = trace.getLevel();
+        try {
+            for (Level level : List.of(Level.INFO, Level.DEBUG)) {
+                trace.setLevel(level);
+                assertAll(level.toString(), () -> check(http1, request, name, expected, status),
+                        () -> check(http2, request, name, expected, status));
+            }
+        } finally {
+            trace.setLevel(previous);
+        }
     }
 
     private static List<?> values(Object input) {
