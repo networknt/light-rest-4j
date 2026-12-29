@@ -21,7 +21,7 @@ jobs:
           java-version: '25'
           cache: maven
       - name: Build and test
-        run: mvn -B -ntp clean install
+        run: mvn -B -ntp -U clean install
       - uses: actions/upload-artifact@v4
         if: always()
         with:
