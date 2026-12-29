@@ -24,6 +24,7 @@ import com.networknt.config.schema.OutputFormat;
 import com.networknt.config.schema.StringField;
 import com.networknt.server.ModuleRegistry;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -125,7 +126,9 @@ public class OpenApiMcpConfig {
         if (s.isEmpty()) return List.of();
         if (s.startsWith("[")) {
             try {
-                return Config.getInstance().getMapper().readValue(s, new TypeReference<List<String>>() {});
+                return Config.getInstance().getMapper().readerFor(new TypeReference<List<String>>() {})
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .readValue(s);
             } catch (RuntimeException e) {
                 throw new ConfigException("openapi-mcp " + ENDPOINTS + " is not a valid JSON array of strings: " + s);
             }

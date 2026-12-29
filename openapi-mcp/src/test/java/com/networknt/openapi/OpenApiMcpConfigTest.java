@@ -24,6 +24,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -41,6 +42,8 @@ class OpenApiMcpConfigTest {
     // A config value, and the start of the error message. A null value leaves the setting out.
     static Stream<Arguments> invalidConfig() {
         return Stream.of(
+                Arguments.of("endpoints", "[\"/pets@get\"] x", "openapi-mcp endpoints is not a valid JSON array of strings"),
+                Arguments.of("endpoints", "[\"/pets@get\"] []", "openapi-mcp endpoints is not a valid JSON array of strings"),
                 Arguments.of("downstreamHost", null, "openapi-mcp downstreamHost must be an absolute http or https URL"),
                 Arguments.of("downstreamHost", "", "openapi-mcp downstreamHost must be an absolute http or https URL"),
                 Arguments.of("downstreamHost", "localhost:9080", "openapi-mcp downstreamHost must be an absolute http or https URL"),
@@ -62,6 +65,13 @@ class OpenApiMcpConfigTest {
         Config.getInstance().putInConfigCache(OpenApiMcpConfig.CONFIG_NAME, config);
         ConfigException e = assertThrows(ConfigException.class, OpenApiMcpConfig::load);
         assertTrue(e.getMessage().startsWith(message), e.getMessage());
+    }
+
+    @Test
+    void acceptsSingleEndpointsArray() {
+        Config.getInstance().putInConfigCache(OpenApiMcpConfig.CONFIG_NAME,
+                Map.of("downstreamHost", "http://localhost:9080", "endpoints", "[\"/pets@get\", \"/pets/{petId}@get\"]"));
+        assertEquals(List.of("/pets@get", "/pets/{petId}@get"), OpenApiMcpConfig.load().getEndpoints());
     }
 
     @Test
