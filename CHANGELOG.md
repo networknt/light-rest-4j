@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Before upgrading**, check form query parameters that omit `explode`. They now default to `true`, including inherited parameters and queries with no explicit style. Send arrays as `?ids=1&ids=2`. A comma stays inside one item, so `?ids=1,2` fails integer-array validation. Send object properties as `?mode=light`. A required exploded object needs at least one declared property. Set `explode: false` to keep comma-separated arrays and objects such as `?filter=mode,light`.
+- **Before upgrading**, check form query parameters that omit `explode`. They now default to `true`, including inherited parameters and queries with no explicit style. Send arrays as `?ids=1&ids=2`. A comma stays inside one item, so `?ids=1,2` fails integer-array validation. Send object properties as `?mode=light`. A required exploded object needs at least one declared property. For required free-form objects or objects whose properties appear only in `allOf`, declare properties directly or set `explode: false` to avoid HTTP 400. Set `explode: false` to keep comma-separated arrays and objects such as `?filter=mode,light`.
 
 - Added [McpSecurityHandler](openapi-mcp/README.md) to authenticate MCP requests by JSON-RPC method and verify tool scopes. Place it after `requestInterceptor` and before `openapiMcp`. Configure method rules in `mcp-security.yaml`.
 
