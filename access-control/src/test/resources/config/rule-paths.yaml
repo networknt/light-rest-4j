@@ -24,6 +24,10 @@ paths:
     parameters:
       - {in: path, name: options, required: true, style: matrix, explode: true, schema: *options}
     get: *ok
+  /uncaptured/{id}:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string}}
+    get: *ok
   /ordinary/{id}:
     parameters:
       - {in: path, name: id, required: true, schema: {type: string}}

@@ -43,6 +43,7 @@ import io.undertow.server.HttpServerExchange;
 import io.undertow.server.protocol.http.HttpContinue;
 import io.undertow.util.HeaderMap;
 import io.undertow.util.Headers;
+import io.undertow.util.PathTemplateMatch;
 import io.undertow.util.Protocols;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -130,6 +131,11 @@ public class AccessControlHandler implements MiddlewareHandler {
 
         if (resolveMethod(exchange) == null) {
             deny(exchange, endpoint, "unsupported method");
+            return;
+        }
+
+        if (hasConflictingPathValues(exchange, auditInfo)) {
+            deny(exchange, endpoint, "conflicting route and path parameter values");
             return;
         }
 
@@ -453,6 +459,34 @@ public class AccessControlHandler implements MiddlewareHandler {
         if (value == null) return "<missing>";
         int end = Math.min(value.length(), 512);
         return value.substring(0, end).replaceAll("[^!-~]", "_");
+    }
+
+    private static boolean hasConflictingPathValues(HttpServerExchange exchange, Map<String, Object> auditInfo) {
+        // Undertow collects matrix values before the router appends its captures to the same deques.
+        var values = exchange.getPathParameters();
+        if (values.isEmpty()) return false;
+        var match = exchange.getAttachment(PathTemplateMatch.ATTACHMENT_KEY);
+        var parsed = OpenApiHandler.getPathParameters(exchange, true);
+        var operation = auditInfo.get(Constants.OPENAPI_OPERATION_STRING) instanceof OpenApiOperation op ? op : null;
+        var declarations = operation == null ? null : EffectiveParameters.resolve(exchange, operation);
+        for (var entry : values.entrySet()) {
+            String name = entry.getKey();
+            var parameter = declarations == null ? null : declarations.path(name);
+            // Only a successfully parsed matrix parameter has its own authoritative value.
+            if (parameter != null && PathParameterStyle.is(parameter.getStyle(), PathParameterStyle.MATRIX)
+                    && parsed.containsKey(name)) continue;
+
+            String captured = match == null ? null : match.getParameters().get(name);
+            if (captured != null) {
+                for (String value : entry.getValue()) {
+                    if (!captured.equals(value)) return true;
+                }
+            } else if (parameter != null && !parsed.containsKey(name) && exchange.getRequestURI().contains(";")) {
+                // Without a capture or parsed value, the raw deque may contain only a matrix value.
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Map<String, ?> rulePathParameters(HttpServerExchange exchange, Map<String, Object> auditInfo,
