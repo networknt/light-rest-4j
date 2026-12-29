@@ -6,6 +6,7 @@ import java.util.stream.Collectors;
 import com.networknt.oas.model.Parameter;
 import com.networknt.openapi.NormalisedPath;
 import com.networknt.openapi.OpenApiOperation;
+import com.networknt.openapi.PathSegmentTemplate;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.util.AttachmentKey;
 import org.slf4j.LoggerFactory;
@@ -64,23 +65,30 @@ public interface ParameterDeserializer {
 		var deserializer = ParameterType.PATH.getDeserializer();
 		var names = exchange.getPathParameters().keySet();
 		for (int i = 0; i < template.parts().size(); i++) {
-			if (!template.isParam(i)) continue;
-			String name = template.paramName(i);
-			Parameter parameter = parameters.path(name);
-			if (parameter == null) continue;
-			try {
-				ValueType type = StyleParameterDeserializer.getValueType(parameter);
-				PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
-				// Undertow splits matrix values at commas on HTTP/1.1, losing the original boundaries.
-				if (type == ValueType.ARRAY || type == ValueType.OBJECT || style == PathParameterStyle.MATRIX) {
-					if (style == null) continue;
-					Object value = style.deserializeRawSegment(exchange, parameter, requestPath.part(i));
-					if (value != null) deserializer.attach(exchange, name, value);
-				} else {
-					deserializer.deserialize(exchange, parameter, names);
+			String segment = template.part(i);
+			if (!segment.contains("{")) continue;
+			var captures = PathSegmentTemplate.match(segment, requestPath.part(i));
+			if (captures == null) continue;
+			// Undertow's whole-segment parameters cannot supply individual captures.
+			boolean composite = !template.isParam(i);
+			for (var capture : captures) {
+				String name = capture.name();
+				Parameter parameter = parameters.path(name);
+				if (parameter == null) continue;
+				try {
+					ValueType type = StyleParameterDeserializer.getValueType(parameter);
+					PathParameterStyle style = PathParameterStyle.of(parameter.getStyle());
+					// Undertow splits matrix values at commas on HTTP/1.1, losing the original boundaries.
+					if (composite || type == ValueType.ARRAY || type == ValueType.OBJECT || style == PathParameterStyle.MATRIX) {
+						if (style == null) continue;
+						Object value = style.deserializeRawSegment(exchange, parameter, capture.rawValue());
+						if (value != null) deserializer.attach(exchange, name, value);
+					} else {
+						deserializer.deserialize(exchange, parameter, names);
+					}
+				} catch (RuntimeException e) {
+					logFailure(ParameterType.PATH, name, e);
 				}
-			} catch (RuntimeException e) {
-				logFailure(ParameterType.PATH, name, e);
 			}
 		}
 	}
