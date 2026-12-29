@@ -45,3 +45,27 @@ paths:
     parameters:
       - {in: path, name: options, required: true, style: matrix, explode: false, schema: {type: object, properties: {First: {type: string}}}}
     get: *ok
+  /items/{ids}:
+    parameters: &ids
+      - {in: path, name: ids, required: true, schema: *array}
+    get: *ok
+  /all/{ids}:
+    parameters: *ids
+    get: *ok
+  /label/{ids}:
+    parameters:
+      - {in: path, name: ids, required: true, style: label, schema: *array}
+    get: *ok
+  /pair/{left}/and/{right}:
+    parameters:
+      - {in: path, name: right, required: true, style: matrix, explode: true, schema: *options}
+      - {in: path, name: left, required: true, style: matrix, explode: true, schema: *options}
+    get: *ok
+  /simple/{options}:
+    parameters:
+      - {in: path, name: options, required: true, schema: *options}
+    get: *ok
+  /payload/{code}:
+    parameters:
+      - {in: path, name: code, required: true, style: matrix, schema: {type: string}}
+    get: *ok

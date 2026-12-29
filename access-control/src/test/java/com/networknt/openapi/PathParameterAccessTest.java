@@ -35,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 class PathParameterAccessTest {
-    private static final AtomicReference<String> diagnostic = new AtomicReference<>();
+    private static final AtomicReference<Map<String, Object>> payloadRef = new AtomicReference<>();
     private static final AtomicReference<Map<?, ?>> ruleInput = new AtomicReference<>();
     private static final AtomicReference<Map<?, ?>> serviceInput = new AtomicReference<>();
     private static OpenApiRouting previous;
@@ -48,7 +48,7 @@ class PathParameterAccessTest {
         var condition = new RuleCondition();
         condition.setConditionId("check");
         condition.setIndex(1);
-        condition.setPropertyPath("pathParameters." + path);
+        if (path != null) condition.setPropertyPath("pathParameters." + path);
         condition.setOperatorCode(operator);
         condition.setConditionValues(List.of(new RuleConditionValue("value", false, value)));
         var rule = new Rule();
@@ -62,32 +62,45 @@ class PathParameterAccessTest {
     @BeforeAll
     static void start() throws Exception {
         previous = OpenApiHandler.routingSnapshot();
-        var rules = Map.of(
-                "scalar", rule("scalar", "code.First", "notEquals", "a,b"),
-                "array", rule("array", "tags.First", "equals", "a,b"),
-                "object", rule("object", "options.mode", "equals", "a,b"),
-                "alias", rule("alias", "mode.First", "notEquals", "a,b"),
-                "legacy", rule("legacy", "options.First", "notEquals", "mode,blocked"),
-                "last", rule("last", "tags.Last", "equals", "b,c"),
-                "ordinary", rule("ordinary", "id.First", "equals", "42"));
+        var rules = new HashMap<String, Rule>();
+        rules.put("scalar", rule("scalar", "code.First", "notEquals", "a,b"));
+        rules.put("array", rule("array", "tags.First", "equals", "a,b"));
+        rules.put("object", rule("object", "options.mode", "equals", "a,b"));
+        rules.put("alias", rule("alias", "mode.First", "notEquals", "a,b"));
+        rules.put("legacy", rule("legacy", "options.First", "notEquals", "mode,blocked"));
+        rules.put("last", rule("last", "tags.Last", "equals", "b,c"));
+        rules.put("ordinary", rule("ordinary", "id.First", "equals", "42"));
+        rules.put("first", rule("first", "ids.First", "notContains", "secret"));
+        rules.put("label", rule("label", "ids.Last", "notContains", "secret"));
+        rules.put("all", rule("all", "ids", "notContains", "secret"));
+        rules.put("pair", rule("pair", "mode", "notContains", "blocked"));
+        rules.put("whole", rule("whole", "options", "notContains", "mode,blocked"));
+        rules.put("payload", rule("payload", null, "notContains", "private-test-value"));
         var executor = new MultiThreadRuleExecutor(rules, new RuleEngine(rules, null)) {};
-        executor.setEndpointRules(Map.of(
-                "/api/scalar/{code}@get", Map.of("req-acc", List.of("scalar")),
-                "/api/array/{tags}@get", Map.of("req-acc", List.of("array")),
-                "/api/repeated/{tags}@get", Map.of("req-acc", List.of("array")),
-                "/api/object/{options}@get", Map.of("req-acc", List.of("object")),
-                "/api/exploded/{options}@get", Map.of("req-acc", List.of("object")),
-                "/api/alias/{options}@get", Map.of("req-acc", List.of("alias")),
-                "/api/declared/{options}@get", Map.of("req-acc", List.of("legacy")),
-                "/api/legacy/{options}@get", Map.of("req-acc", List.of("legacy")),
-                "/api/mixed/{id}/{tags}@get", Map.of("req-acc", List.of("last")),
-                "/api/ordinary/{id}@get", Map.of("req-acc", List.of("ordinary"))));
+        var endpoints = new HashMap<String, Object>();
+        endpoints.put("/api/scalar/{code}@get", Map.of("req-acc", List.of("scalar")));
+        endpoints.put("/api/array/{tags}@get", Map.of("req-acc", List.of("array")));
+        endpoints.put("/api/repeated/{tags}@get", Map.of("req-acc", List.of("array")));
+        endpoints.put("/api/object/{options}@get", Map.of("req-acc", List.of("object")));
+        endpoints.put("/api/exploded/{options}@get", Map.of("req-acc", List.of("object")));
+        endpoints.put("/api/alias/{options}@get", Map.of("req-acc", List.of("alias")));
+        endpoints.put("/api/declared/{options}@get", Map.of("req-acc", List.of("legacy")));
+        endpoints.put("/api/legacy/{options}@get", Map.of("req-acc", List.of("legacy")));
+        endpoints.put("/api/mixed/{id}/{tags}@get", Map.of("req-acc", List.of("last")));
+        endpoints.put("/api/ordinary/{id}@get", Map.of("req-acc", List.of("ordinary")));
+        endpoints.put("/api/items/{ids}@get", Map.of("req-acc", List.of("first")));
+        endpoints.put("/api/label/{ids}@get", Map.of("req-acc", List.of("label")));
+        endpoints.put("/api/all/{ids}@get", Map.of("req-acc", List.of("all")));
+        endpoints.put("/api/pair/{left}/and/{right}@get", Map.of("req-acc", List.of("pair")));
+        endpoints.put("/api/simple/{options}@get", Map.of("req-acc", List.of("whole")));
+        endpoints.put("/api/payload/{code}@get", Map.of("req-acc", List.of("payload")));
+        executor.setEndpointRules(endpoints);
         var access = new AccessControlHandler(executor) {
             @Override
             protected void populateRuleEnginePayload(HttpServerExchange exchange, Map<String, Object> audit,
                                                       Map<String, Object> payload) {
                 super.populateRuleEnginePayload(exchange, audit, payload);
-                diagnostic.set(payload.toString());
+                payloadRef.set(payload);
                 ruleInput.set((Map<?, ?>) payload.get("pathParameters"));
             }
         };
@@ -132,6 +145,18 @@ class PathParameterAccessTest {
 
     static Stream<Arguments> requests() {
         return Stream.of(
+                arguments("items/a,secret", "ids", List.of("a", "secret"), 403),
+                arguments("items/a,b", "ids", List.of("a", "b"), 403),
+                arguments("items/a", "ids", List.of("a"), 200),
+                arguments("label/.secret,a", "ids", List.of("secret", "a"), 403),
+                arguments("label/.a,b", "ids", List.of("a", "b"), 403),
+                arguments("label/.a", "ids", List.of("a"), 200),
+                arguments("all/a,secret", "ids", List.of("a", "secret"), 403),
+                arguments("all/a,b", "ids", List.of("a", "b"), 200),
+                arguments("pair/;mode=blocked/and/;mode=light", "left", Map.of("mode", "blocked"), 403),
+                arguments("pair/;mode=dark/and/;mode=light", "left", Map.of("mode", "dark"), 200),
+                arguments("simple/mode,blocked", "options", Map.of("mode", "blocked"), 403),
+                arguments("payload/;code=test", "code", "test", 403),
                 arguments("scalar/;code=a,b", "code", "a,b", 403),
                 arguments("scalar/;code=a%2Cb", "code", "a,b", 403),
                 arguments("scalar/;code=a,c", "code", "a,c", 200),
@@ -173,15 +198,20 @@ class PathParameterAccessTest {
     }
 
     private static void check(HttpClient client, HttpRequest request, String name, Object expected, int status) throws Exception {
+        payloadRef.set(null);
         ruleInput.set(null);
         serviceInput.set(null);
         var response = client.send(request, HttpResponse.BodyHandlers.ofString());
         String detail = response.version() + " " + request.uri() + " " + response.body();
         assertEquals(client.version(), response.version(), detail);
         assertEquals(status, response.statusCode(), detail);
-        assertFalse(diagnostic.get().contains("private-test-value"));
+        // Inspect diagnostics only after authorization has finished.
+        assertEquals("[access control payload redacted]", payloadRef.get().toString());
         if (request.uri().getPath().contains("/mixed/")) {
             assertEquals(List.of("42"), values(ruleInput.get().get("id")));
+        }
+        if (request.uri().getPath().contains("/pair/")) {
+            assertEquals(List.of(((Map<?, ?>) expected).get("mode"), "light"), values(ruleInput.get().get("mode")));
         }
         Object input = ruleInput.get().get(name);
         if (expected instanceof Map) {
