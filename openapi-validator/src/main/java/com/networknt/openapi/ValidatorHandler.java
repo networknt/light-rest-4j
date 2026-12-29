@@ -158,6 +158,10 @@ public class ValidatorHandler implements MiddlewareHandler {
             setExchangeStatus(exchange, STATUS_MISSING_OPENAPI_OPERATION);
             return;
         }
+        if (reqV.needsBodyProbe(exchange, openApiOperation) && exchange.isInIoThread()) {
+            exchange.dispatch(this);
+            return;
+        }
         Status status = reqV.validateRequest(requestPath, exchange, openApiOperation);
         if(status != null) {
             if (logger.isDebugEnabled()) logger.debug("ValidatorHandler.handleRequest ends with an error.");

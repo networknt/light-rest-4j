@@ -1,0 +1,22 @@
+openapi: 3.0.3
+info: {title: Request bodies, version: '1'}
+servers: [{url: /api}]
+paths:
+  /required:
+    post:
+      requestBody:
+        required: true
+        content: &content
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: {type: integer}
+      responses: &responses
+        '200': {description: OK}
+  /optional:
+    post:
+      requestBody:
+        content: *content
+      responses: *responses

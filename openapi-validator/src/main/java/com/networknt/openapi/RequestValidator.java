@@ -18,8 +18,12 @@ package com.networknt.openapi;
 
 import static java.util.Objects.requireNonNull;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 
@@ -27,9 +31,10 @@ import tools.jackson.databind.JsonNode;
 import com.networknt.body.BodyConfig;
 import com.networknt.config.Config;
 import com.networknt.httpstring.AttachmentConstants;
+import io.undertow.server.Connectors;
 import io.undertow.util.Headers;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import io.undertow.util.ImmediatePooledByteBuffer;
+import org.xnio.channels.Channels;
 
 import com.networknt.jsonoverlay.Overlay;
 import com.networknt.oas.model.Parameter;
@@ -52,7 +57,6 @@ import io.undertow.server.HttpServerExchange;
  */
 public class RequestValidator {
 
-    static final Logger logger = LoggerFactory.getLogger(RequestValidator.class);
     static final String VALIDATOR_REQUEST_BODY_UNEXPECTED = "ERR11013";
     static final String VALIDATOR_REQUEST_BODY_MISSING = "ERR11014";
     static final String VALIDATOR_REQUEST_PARAMETER_HEADER_MISSING = "ERR11017";
@@ -85,15 +89,61 @@ public class RequestValidator {
         requireNonNull(openApiOperation, "An OpenAPI operation is required");
 
         Status status = validateRequestParameters(exchange, requestPath, openApiOperation);
-        if(status != null) return status;
+        if (status != null || config.isSkipBodyValidation()) return status;
+
+        // A form parser can attach an empty map even when no bytes were sent.
+        long length = exchange.getRequestContentLength();
+        if (length == 0) return validateRequestBody(null, openApiOperation);
+
+        Object body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
         String contentType = exchange.getRequestHeaders().getFirst(Headers.CONTENT_TYPE);
-        if (contentType==null || contentType.startsWith("application/json")) {
-            Object body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
-            // skip the body validation if body parser is not in the request chain.
-            if(body == null || config.isSkipBodyValidation()) return null;
-            status = validateRequestBody(body, openApiOperation);
+        if (length < 0 && !hasParsedBody(body, contentType)) {
+            if (exchange.isRequestComplete() || (requiresBody(openApiOperation) && !hasRequestByte(exchange))) {
+                return validateRequestBody(null, openApiOperation);
+            }
         }
-        return status;
+        if (body == null || (contentType != null && !contentType.startsWith("application/json"))) return null;
+        return validateRequestBody(body, openApiOperation);
+    }
+
+    private static boolean hasParsedBody(Object body, String contentType) {
+        if (body == null || body instanceof InputStream || "".equals(body)) return false;
+        // An empty JSON object still needs schema validation, unlike a form with no fields.
+        if (contentType != null && contentType.startsWith("application/x-www-form-urlencoded")
+                && body instanceof Map<?, ?> fields) {
+            return !fields.isEmpty();
+        }
+        return true;
+    }
+
+    private static boolean requiresBody(OpenApiOperation operation) {
+        RequestBody specBody = operation.getOperation().getRequestBody();
+        return specBody != null && Boolean.TRUE.equals(specBody.getRequired()) && BodyConfig.load().isEnabled();
+    }
+
+    boolean needsBodyProbe(HttpServerExchange exchange, OpenApiOperation operation) {
+        if (config.isSkipBodyValidation() || exchange.getRequestContentLength() >= 0 || exchange.isRequestComplete()) {
+            return false;
+        }
+        Object body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
+        return !hasParsedBody(body, exchange.getRequestHeaders().getFirst(Headers.CONTENT_TYPE)) && requiresBody(operation);
+    }
+
+    // BodyHandler may already hold the channel through its InputStream. Push the byte
+    // back below that stream and restore channel availability only if we acquired it.
+    private static boolean hasRequestByte(HttpServerExchange exchange) {
+        boolean available = exchange.isRequestChannelAvailable();
+        var channel = available ? exchange.getRequestChannel() : Connectors.getExistingRequestChannel(exchange);
+        try {
+            ByteBuffer first = ByteBuffer.allocate(1);
+            if (Channels.readBlocking(channel, first) == -1) return false;
+            Connectors.ungetRequestBytes(exchange, new ImmediatePooledByteBuffer(first.flip()));
+            return true;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } finally {
+            if (available) Connectors.resetRequestChannel(exchange);
+        }
     }
 
     private Status validateRequestBody(Object requestBody, final OpenApiOperation openApiOperation) {
@@ -108,15 +158,8 @@ public class RequestValidator {
         }
 
         if (requestBody == null) {
-            if (specBody.getRequired() != null && specBody.getRequired()) {
-                if(BodyConfig.load().isEnabled()) {
-                    // BodyHandler is enabled and there is no error returned, that means the request body is empty. This is a validation error.
-                    return new Status(VALIDATOR_REQUEST_BODY_MISSING, openApiOperation.getMethod(), openApiOperation.getPathString().original());
-                } else {
-                    // most likely, the BodyHandler is missing from the request chain, and we cannot find the body attachment in the exchange
-                    // the second scenario is that application/json is not in the request header and BodyHandler is skipped.
-                    logger.warn("Body object doesn't exist in exchange attachment. Most likely the BodyHandler is not in the request chain before RequestValidator or request misses application/json content type header");
-                }
+            if (requiresBody(openApiOperation)) {
+                return new Status(VALIDATOR_REQUEST_BODY_MISSING, openApiOperation.getMethod(), openApiOperation.getPathString().original());
             }
             return null;
         }
