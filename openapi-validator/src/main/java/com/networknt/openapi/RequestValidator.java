@@ -39,6 +39,7 @@ import com.networknt.oas.model.impl.SchemaImpl;
 import com.networknt.openapi.parameter.EffectiveParameters;
 import com.networknt.openapi.parameter.ParameterType;
 import com.networknt.openapi.parameter.PathParameterStyle;
+import com.networknt.openapi.parameter.QueryParameterDeserializer;
 import com.networknt.status.Status;
 
 import io.undertow.server.HttpServerExchange;
@@ -192,7 +193,8 @@ public class RequestValidator {
         String name = parameter.getName();
         Object value = OpenApiHandler.getQueryParameters(exchange, true).get(name);
         var values = exchange.getQueryParameters().get(name);
-        if (value == null && (values == null || values.isEmpty())) {
+        // An exploded object is supplied by its properties. Its raw parameter name is not a fallback.
+        if (value == null && (values == null || values.isEmpty() || QueryParameterDeserializer.isExplodedFormObject(parameter))) {
             return missingParameter(parameter, operation, VALIDATOR_REQUEST_PARAMETER_QUERY_MISSING);
         }
         var schema = parameterSchema(parameter);
