@@ -164,29 +164,55 @@ public class AccessControlHandler implements MiddlewareHandler {
         return HttpMethod.resolve(exchange.getRequestMethod().toString().toUpperCase(Locale.ROOT));
     }
 
-    // yaml-rule invokes public getters reflectively. Keep the full collection available
-    // to membership checks, but reject positional reads that used to see a single string.
+    // yaml-rule invokes public getters reflectively. Keep the parsed items available for
+    // membership tests and reject positional reads that would change the old wire value.
     public static final class PathArray extends ArrayDeque<Object> {
         private final RulePayload payload;
+        private final boolean positional;
+        private final boolean label;
         private final char separator;
 
         private PathArray(List<?> items, RulePayload payload, Parameter parameter) {
             super(items);
             this.payload = payload;
-            separator = parameter != null && PathParameterStyle.is(parameter.getStyle(), PathParameterStyle.LABEL)
-                    && parameter.isExplode() ? '.' : ',';
+            var style = parameter == null ? null : PathParameterStyle.of(parameter.getStyle());
+            label = style == PathParameterStyle.LABEL;
+            positional = style == PathParameterStyle.MATRIX || (style == PathParameterStyle.SIMPLE && size() == 1);
+            if (parameter != null && parameter.isExplode() && label) {
+                separator = '.';
+            } else if (style == PathParameterStyle.MATRIX && parameter.isExplode()) {
+                separator = ';';
+            } else {
+                separator = ',';
+            }
         }
 
         @Override
         public Object getFirst() {
-            payload.invalidRuleLookup = true;
+            if (!positional) payload.invalidRuleLookup = true;
             return super.getFirst();
         }
 
         @Override
         public Object getLast() {
-            payload.invalidRuleLookup = true;
+            if (!positional) payload.invalidRuleLookup = true;
             return super.getLast();
+        }
+
+        @Override
+        public String toString() {
+            // yaml-rule implements emptiness checks on the string representation.
+            return isEmpty() ? "" : super.toString();
+        }
+
+        private boolean hasUnsafeOperand(RuleCondition condition) {
+            if (condition.getConditionValues() == null || condition.getConditionValues().isEmpty()) return true;
+            for (var operand : condition.getConditionValues()) {
+                String text = operand.getConditionValue();
+                if (operand.isExpression() || text == null || text.indexOf(separator) >= 0
+                        || (label && text.startsWith("."))) return true;
+            }
+            return false;
         }
     }
 
@@ -231,25 +257,25 @@ public class AccessControlHandler implements MiddlewareHandler {
             String path = condition.getPropertyPath();
             Object value = this;
             if (path != null && !path.isEmpty()) {
-                if (!path.startsWith("pathParameters.") || !(super.get("pathParameters") instanceof Map<?, ?> parameters)) {
+                if (!path.startsWith("pathParameters") || !(super.get("pathParameters") instanceof Map<?, ?> parameters)) {
                     return false;
                 }
-                String name = path.substring("pathParameters.".length());
-                // yaml-rule drops trailing empty components when it splits a property path.
-                while (name.endsWith(".")) name = name.substring(0, name.length() - 1);
-                value = parameters.get(name);
-            }
-            if (value instanceof PathArray array && condition.getConditionValues() != null) {
-                for (var operand : condition.getConditionValues()) {
-                    String text = operand.getConditionValue();
-                    if (operand.isExpression() || (text != null && text.indexOf(array.separator) >= 0)) return true;
+                // Match yaml-rule's splitting, including its treatment of trailing dots.
+                String[] parts = path.split("\\.");
+                if (!"pathParameters".equals(parts[0]) || parts.length > 2) return false;
+                if (parts.length == 2) {
+                    value = parameters.get(parts[1]);
+                    if (!(value instanceof PathArray || value instanceof PathObject)) return false;
+                } else if (parameters.values().stream().noneMatch(v -> v instanceof PathArray || v instanceof PathObject)) {
+                    return false;
                 }
             }
-            if (value != this && !(value instanceof PathObject)) return false;
             try {
                 return switch (RuleOperator.fromString(condition.getOperatorCode())) {
                     case IS_NULL, IS_NOT_NULL -> false;
                     case IS_EMPTY, IS_NOT_EMPTY, IS_BLANK, IS_NOT_BLANK -> value == this;
+                    case CONTAINS_ANY, CONTAINS_ALL, CONTAINS_NONE ->
+                            !(value instanceof PathArray array) || array.hasUnsafeOperand(condition);
                     default -> true;
                 };
             } catch (IllegalArgumentException e) {
@@ -440,8 +466,7 @@ public class AccessControlHandler implements MiddlewareHandler {
         parsed.forEach((name, value) -> {
             var parameter = declarations == null ? null : declarations.path(name);
             if (value instanceof List<?> items) {
-                boolean matrix = parameter != null && PathParameterStyle.is(parameter.getStyle(), PathParameterStyle.MATRIX);
-                parameters.put(name, items.size() > 1 && !matrix && payload instanceof RulePayload rules
+                parameters.put(name, payload instanceof RulePayload rules
                         ? new PathArray(items, rules, parameter) : new ArrayDeque<>(items));
             } else if (value instanceof Map<?, ?> fields) {
                 parameters.put(name, payload instanceof RulePayload rules

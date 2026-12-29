@@ -86,6 +86,18 @@ class PathParameterAccessTest {
         rules.put("present", rule("present", "options", "isNotNull", ""));
         rules.put("nonempty", rule("nonempty", "options", "isNotEmpty", ""));
         rules.put("nonblank", rule("nonblank", "options", "isNotBlank", ""));
+        var parent = rule("parent", null, "notContains", "blocked");
+        parent.getConditions().iterator().next().setPropertyPath("pathParameters");
+        rules.put("parent", parent);
+        rules.put("parentDot", rule("parentDot", "", "notContains", "a,secret"));
+        rules.put("labelFirst", rule("labelFirst", "ids.First", "notEquals", ".secret"));
+        rules.put("labelLast", rule("labelLast", "ids.Last", "notEquals", ".secret"));
+        rules.put("labelWhole", rule("labelWhole", "ids", "containsNone", ".secret"));
+        rules.put("matrixSpan", rule("matrixSpan", "ids", "notContains", "a,secret"));
+        rules.put("matrixRepeat", rule("matrixRepeat", "ids", "containsNone", "a;ids=secret"));
+        rules.put("matrixEmpty", rule("matrixEmpty", "ids", "isNotEmpty", ""));
+        rules.put("arrayText", rule("arrayText", "ids", "notEquals", "a"));
+        rules.put("item", rule("item", "ids", "containsNone", "secret"));
         var executor = new MultiThreadRuleExecutor(rules, new RuleEngine(rules, null)) {
             @Override
             public Map<String, Object> executeRules(String endpoint, String type, Map<String, Object> payload) {
@@ -122,6 +134,17 @@ class PathParameterAccessTest {
         endpoints.put("/api/changed/{options}@get", Map.of("req-acc", List.of("present")));
         endpoints.put("/api/nonempty/{options}@get", Map.of("req-acc", List.of("nonempty")));
         endpoints.put("/api/nonblank/{options}@get", Map.of("req-acc", List.of("nonblank")));
+        endpoints.put("/api/parent/{options}@get", Map.of("req-acc", List.of("parent")));
+        endpoints.put("/api/parentDot/{ids}@get", Map.of("req-acc", List.of("parentDot")));
+        endpoints.put("/api/labelFirst/{ids}@get", Map.of("req-acc", List.of("labelFirst")));
+        endpoints.put("/api/labelLast/{ids}@get", Map.of("req-acc", List.of("labelLast")));
+        endpoints.put("/api/labelWhole/{ids}@get", Map.of("req-acc", List.of("labelWhole")));
+        endpoints.put("/api/matrixSpan/{ids}@get", Map.of("req-acc", List.of("matrixSpan")));
+        endpoints.put("/api/matrixRepeat/{ids}@get", Map.of("req-acc", List.of("matrixRepeat")));
+        endpoints.put("/api/matrixEmpty/{ids}@get", Map.of("req-acc", List.of("matrixEmpty")));
+        endpoints.put("/api/arrayText/{ids}@get", Map.of("req-acc", List.of("arrayText")));
+        endpoints.put("/api/labelItem/{ids}@get", Map.of("req-acc", List.of("item")));
+        endpoints.put("/api/matrixItem/{ids}@get", Map.of("req-acc", List.of("item")));
         executor.setEndpointRules(endpoints);
         var access = new AccessControlHandler(executor) {
             @Override
@@ -177,6 +200,20 @@ class PathParameterAccessTest {
 
     static Stream<Arguments> requests() {
         return Stream.of(
+                arguments("parent/mode,blocked", "options", Map.of("mode", "blocked"), 403),
+                arguments("parentDot/a,secret", "ids", List.of("a", "secret"), 403),
+                arguments("labelFirst/.secret", "ids", List.of("secret"), 403),
+                arguments("labelLast/.secret", "ids", List.of("secret"), 403),
+                arguments("labelWhole/.secret", "ids", List.of("secret"), 403),
+                arguments("matrixSpan/;ids=a,secret", "ids", List.of("a", "secret"), 403),
+                arguments("matrixRepeat/;ids=a;ids=secret", "ids", List.of("a", "secret"), 403),
+                arguments("labelItem/.secret", "ids", List.of("secret"), 403),
+                arguments("labelItem/.light", "ids", List.of("light"), 200),
+                arguments("matrixItem/;ids=a,secret", "ids", List.of("a", "secret"), 403),
+                arguments("matrixItem/;ids=a,light", "ids", List.of("a", "light"), 200),
+                arguments("matrixEmpty/;ids=", "ids", List.of(), 403),
+                arguments("matrixEmpty/;ids=a", "ids", List.of("a"), 200),
+                arguments("arrayText/a", "ids", List.of("a"), 403),
                 arguments("membership/a,secret", "ids", List.of("a", "secret"), 403),
                 arguments("span/a,secret", "ids", List.of("a", "secret"), 403),
                 arguments("labelSpan/.a.secret", "ids", List.of("a", "secret"), 403),
@@ -192,7 +229,7 @@ class PathParameterAccessTest {
                 arguments("items/a", "ids", List.of("a"), 200),
                 arguments("label/.secret,a", "ids", List.of("secret", "a"), 403),
                 arguments("label/.a,b", "ids", List.of("a", "b"), 403),
-                arguments("label/.a", "ids", List.of("a"), 200),
+                arguments("label/.a", "ids", List.of("a"), 403),
                 arguments("all/a,secret", "ids", List.of("a", "secret"), 403),
                 arguments("all/a,b", "ids", List.of("a", "b"), 200),
                 arguments("pair/;mode=blocked/and/;mode=light", "left", Map.of("mode", "blocked"), 403),
