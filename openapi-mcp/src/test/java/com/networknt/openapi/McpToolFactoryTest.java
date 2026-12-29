@@ -102,6 +102,26 @@ class McpToolFactoryTest {
     }
 
     @Test
+    void onlyHeaderOverridesIgnoreCase() throws JsonProcessingException {
+        OpenApiHelper spec = spec("""
+                {'paths': {'/pets': {
+                   'parameters': [
+                     {'name': 'X-Tenant', 'in': 'header', 'required': true, 'schema': {'type': 'string'}},
+                     {'name': 'Tag', 'in': 'query', 'schema': {'type': 'string'}}],
+                   'get': {'operationId': 'listPets', 'parameters': [
+                     {'name': 'x-tenant', 'in': 'header', 'required': false, 'schema': {'type': 'integer'}},
+                     {'name': 'tag', 'in': 'query', 'schema': {'type': 'boolean'}}]}}}}""");
+        McpTool tool = McpToolFactory.create(spec, List.of("/pets@get")).get(0);
+
+        assertEquals(json("""
+                {'type': 'object', 'properties': {
+                   'x-tenant': {'type': 'integer'}, 'Tag': {'type': 'string'}, 'tag': {'type': 'boolean'}}}"""),
+                tool.definition().get("inputSchema"));
+        assertEquals(List.of(new McpTool.Parameter("x-tenant", "header"), new McpTool.Parameter("Tag", "query"),
+                new McpTool.Parameter("tag", "query")), tool.parameters());
+    }
+
+    @Test
     void serverVariableInBasePath() {
         OpenApiHelper spec = spec("""
                 {'servers': [{'url': 'https://api.example.com/{version}', 'variables': {'version': {'default': 'v1'}}}],

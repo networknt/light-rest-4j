@@ -453,7 +453,8 @@ final class McpToolFactory {
 
     /**
      * The parameters of an operation. An operation parameter replaces a path item parameter with the same name and
-     * location, as in OpenAPI. Header parameters named Accept, Content-Type or Authorization are left out, because
+     * location. Only header names ignore case.
+     * Header parameters named Accept, Content-Type or Authorization are left out, because
      * OpenAPI says they SHALL be ignored; Authorization in particular is the forwarded token. So are the hop-by-hop
      * headers Transfer-Encoding, TE, Keep-Alive, Trailer and Proxy-Connection, which describe the connection to the
      * backend; a Transfer-Encoding argument next to the client's Content-Length would garble the request framing.
@@ -465,8 +466,11 @@ final class McpToolFactory {
     private static Collection<Parameter> parameters(Path pathItem, Operation operation) {
         Map<String, Parameter> parameters = new LinkedHashMap<>();
         for (List<Parameter> list : List.of(pathItem.getParameters(), operation.getParameters())) {
-            for (Parameter parameter : list)
-                parameters.put(parameter.getIn() + " " + parameter.getName(), parameter);
+            for (Parameter parameter : list) {
+                String name = parameter.getName();
+                if ("header".equals(parameter.getIn())) name = name.toLowerCase(Locale.ROOT);
+                parameters.put(parameter.getIn() + " " + name, parameter);
+            }
         }
         parameters.values().removeIf(parameter -> "header".equals(parameter.getIn())
                 && IGNORED_HEADER_PARAMETERS.contains(parameter.getName().toLowerCase(Locale.ROOT)));
