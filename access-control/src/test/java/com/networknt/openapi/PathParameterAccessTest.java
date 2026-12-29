@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
@@ -118,6 +119,7 @@ class PathParameterAccessTest {
         endpoints.put("/api/declared/{options}@get", Map.of("req-acc", List.of("legacy")));
         endpoints.put("/api/legacy/{options}@get", Map.of("req-acc", List.of("legacy")));
         endpoints.put("/api/mixed/{id}/{tags}@get", Map.of("req-acc", List.of("last")));
+        endpoints.put("/api/uncaptured/{id}@get", Map.of("req-acc", List.of("ordinary")));
         endpoints.put("/api/ordinary/{id}@get", Map.of("req-acc", List.of("ordinary")));
         endpoints.put("/api/items/{ids}@get", Map.of("req-acc", List.of("first")));
         endpoints.put("/api/label/{ids}@get", Map.of("req-acc", List.of("label")));
@@ -259,8 +261,28 @@ class PathParameterAccessTest {
                 arguments("mixed/42/;tags=a,b,c", "tags", List.of("a", "b", "c"), 403),
                 arguments("/raw/42", "id", List.of("42"), 200),
                 arguments("/raw/43", "id", List.of("43"), 403),
+                arguments("ordinary/42;view=full", "id", List.of("42"), 200),
                 arguments("ordinary/42", "id", List.of("42"), 200),
                 arguments("ordinary/43", "id", List.of("43"), 403));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ordinary/99;id=42", "/raw/99;id=42", "ordinary/42;id=99",
+            "scalar/99;code=42", "uncaptured/99;id=42", "mixed/99/;tags=a,b%2Cc;id=42"})
+    void rejectsConflictingRouteValuesBeforeRuleEvaluation(String path) throws Exception {
+        var request = HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(5)).build();
+        assertAll(() -> checkConflict(http1, request), () -> checkConflict(http2, request));
+    }
+
+    private static void checkConflict(HttpClient client, HttpRequest request) throws Exception {
+        payloadRef.set(null);
+        serviceInput.set(null);
+        var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(client.version(), response.version());
+        assertEquals(403, response.statusCode(), response.version().toString());
+        assertTrue(response.body().contains("ERR10067"), response.body());
+        assertNull(payloadRef.get());
+        assertNull(serviceInput.get());
     }
 
     @ParameterizedTest
