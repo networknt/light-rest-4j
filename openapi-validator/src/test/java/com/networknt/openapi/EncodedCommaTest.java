@@ -42,8 +42,14 @@ class EncodedCommaTest {
                 return;
             }
             Object parsed = query.isEmpty() ? path.get("options") : query.values().iterator().next();
+            var headers = OpenApiHandler.getHeaderParameters(exchange, true);
+            var cookies = OpenApiHandler.getCookieParameters(exchange, true);
+            if (headers.containsKey("X-Filter")) parsed = headers.get("X-Filter");
+            if (cookies.containsKey("prefs")) parsed = cookies.get("prefs");
             if (parsed instanceof Map<?, ?> fields && fields.containsKey("role")) {
                 exchange.getResponseSender().send("role=" + fields.get("role"));
+            } else if (parsed instanceof Map<?, ?> object && object.containsKey("size")) {
+                exchange.getResponseSender().send(object.get("mode") + "/" + object.get("size"));
             } else if (parsed instanceof Map<?, ?> object) {
                 exchange.getResponseSender().send(object.get("mode") + "/" + object.get("a,b"));
             } else if (parsed instanceof List<?> items) {
@@ -113,6 +119,23 @@ class EncodedCommaTest {
     void matrixValuesAgreeAcrossProtocols(String target, String expected) {
         var request = HttpRequest.newBuilder(base.resolve(target)).timeout(Duration.ofSeconds(5)).build();
         assertAll(() -> checkResponse(client, request, expected), () -> checkResponse(http2, request, expected));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            mode,        | /null
+            size,2,mode, | /2
+            mode         | /null
+            mode,light,  | light/null
+            size,2       | ERR11004
+            """)
+    void preservesEmptyRequiredProperty(String value, String expected) {
+        var simple = HttpRequest.newBuilder(base.resolve("simple/mode,x")).timeout(Duration.ofSeconds(5));
+        assertAll(
+                () -> checkResponse(client, simple.copy().uri(base.resolve("simple/" + value)).build(), expected),
+                () -> checkResponse(client, simple.copy().uri(base.resolve("simple/mode,x?filter=" + value)).build(), expected),
+                () -> checkResponse(client, simple.copy().header("X-Filter", value).build(), expected),
+                () -> checkResponse(client, simple.copy().header("Cookie", "prefs=" + value).build(), expected));
     }
 
     private static void checkResponse(HttpClient transport, HttpRequest request, String expected) throws Exception {

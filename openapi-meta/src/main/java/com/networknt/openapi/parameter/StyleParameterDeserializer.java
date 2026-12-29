@@ -106,26 +106,9 @@ public interface StyleParameterDeserializer {
 
 		Map<String, String> valueMap = new HashMap<>();
 
-		if (!str.contains(delimiter)) {
-			valueMap.put(str, StringUtils.EMPTY);
-		}else {
-			String[] items = str.split("\\"+delimiter);
-
-			int len = items.length/2;
-
-			int keyIndex = 0;
-			int valueIndex = 0;
-
-			for (int i=0; i<len; ++i) {
-				keyIndex = 2*i;
-				valueIndex = 2*i + 1;
-
-				valueMap.put(items[keyIndex], items[valueIndex]);
-			}
-
-			if (valueIndex<items.length-1) {
-				valueMap.put(items[items.length-1], StringUtils.EMPTY);
-			}
+		String[] items = str.split("\\" + delimiter);
+		for (int i = 0; i < items.length; i += 2) {
+			valueMap.put(items[i], i + 1 < items.length ? items[i + 1] : StringUtils.EMPTY);
 		}
 
 		return valueMap;
