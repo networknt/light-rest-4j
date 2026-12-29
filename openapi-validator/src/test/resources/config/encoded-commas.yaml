@@ -15,10 +15,13 @@ paths:
           additionalProperties: false
           properties:
             mode: {type: string}
+            size: {type: string}
             'a,b': {type: string}
       - {name: tags, in: query, style: form, explode: false, schema: {type: array, items: {type: string}}}
       - {name: colors, in: query, style: form, explode: false, schema: &list {type: array, minItems: 2, maxItems: 2, items: {type: string}}}
       - {name: filter, in: query, style: form, explode: false, schema: *object}
+      - {name: X-Filter, in: header, style: simple, explode: false, schema: *object}
+      - {name: prefs, in: cookie, style: form, explode: false, schema: *object}
       - {name: spaces, in: query, style: spaceDelimited, explode: false, schema: *list}
       - {name: pipes, in: query, style: pipeDelimited, explode: false, schema: *list}
     get: &ok
