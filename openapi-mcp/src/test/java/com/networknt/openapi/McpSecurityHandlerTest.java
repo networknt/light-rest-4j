@@ -40,6 +40,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -131,6 +135,10 @@ class McpSecurityHandlerTest {
                     verifierSettings = settings;
                     return verify(jwt, prefix, path, ids);
                 });
+        return start(security, buffering);
+    }
+
+    private static Undertow start(McpSecurityHandler security, boolean buffering) {
         security.setNext(new OpenApiMcpHandler());
         HttpHandler chain = exchange -> {
             lastAuditInfo = new ConcurrentHashMap<>();
@@ -363,6 +371,91 @@ class McpSecurityHandlerTest {
         assertEquals("mcp-gateway", lastAuditInfo.get("caller_id"));
         assertEquals("getPet", lastAuditInfo.get("toolName"));
         assertEquals("/pets/{petId}@get", lastAuditInfo.get("endpoint"));
+    }
+
+    @Test
+    void failedReloadThrottlesConcurrentRequestsAndRecovers() throws Exception {
+        AtomicLong now = new AtomicLong();
+        AtomicInteger builds = new AtomicInteger();
+        CountDownLatch rebuilding = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Undertow server = start(new McpSecurityHandler(McpSecurityConfig.load(), settings -> {
+            int attempt = builds.incrementAndGet();
+            if (attempt == 1) return (jwt, prefix, path, ids) -> {
+                throw new AssertionError("Used the previous verifier after reload");
+            };
+            if (attempt == 2) {
+                rebuilding.countDown();
+                try {
+                    assertTrue(release.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                throw new IllegalStateException("failed reload");
+            }
+            if (attempt == 3) throw new IllegalStateException("failed retry");
+            return McpSecurityHandlerTest::verify;
+        }, now::get), true);
+        try {
+            Config.getInstance().putInConfigCache("security", Map.of("ignoreJwtExpiry", false));
+            HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port(server) + "/mcp"))
+                    .header("Authorization", "Bearer discovery").header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(legacy(2, "tools/list"))).build();
+            var first = CLIENT.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+            assertTrue(rebuilding.await(5, TimeUnit.SECONDS));
+            assertUnavailable(CLIENT.sendAsync(request, HttpResponse.BodyHandlers.ofString()).get(5, TimeUnit.SECONDS));
+            now.set(TimeUnit.SECONDS.toNanos(5));
+            release.countDown();
+            assertUnavailable(first.get(5, TimeUnit.SECONDS));
+
+            now.addAndGet(TimeUnit.SECONDS.toNanos(30) - 1);
+            assertUnavailable(CLIENT.send(request, HttpResponse.BodyHandlers.ofString()));
+            assertEquals(2, builds.get());
+            now.incrementAndGet();
+            assertUnavailable(CLIENT.send(request, HttpResponse.BodyHandlers.ofString()));
+            assertEquals(3, builds.get());
+
+            now.addAndGet(TimeUnit.SECONDS.toNanos(30) - 1);
+            assertUnavailable(CLIENT.send(request, HttpResponse.BodyHandlers.ofString()));
+            assertEquals(3, builds.get());
+            assertTrue(verifications.isEmpty());
+            now.incrementAndGet();
+            assertEquals(200, CLIENT.send(request, HttpResponse.BodyHandlers.ofString()).statusCode());
+            assertEquals(200, CLIENT.send(request, HttpResponse.BodyHandlers.ofString()).statusCode());
+            assertEquals(4, builds.get());
+            assertEquals(2, verifications.size());
+        } finally {
+            release.countDown();
+            server.stop();
+            Config.getInstance().clearConfigCache("security");
+        }
+    }
+
+    private static void assertUnavailable(HttpResponse<String> response) {
+        assertEquals(503, response.statusCode(), response.body());
+        assertTrue(response.body().contains("ERR10100"), response.body());
+        assertTrue(response.headers().firstValue("WWW-Authenticate").isEmpty());
+    }
+
+    @Test
+    void correctedConfigurationBypassesRetryDelay() throws Exception {
+        AtomicInteger builds = new AtomicInteger();
+        Undertow server = start(new McpSecurityHandler(McpSecurityConfig.load(), settings -> {
+            if (builds.incrementAndGet() == 2) throw new IllegalStateException("failed reload");
+            return McpSecurityHandlerTest::verify;
+        }, () -> 0L), true);
+        try {
+            List<String> headers = List.of("Authorization", "Bearer discovery");
+            Config.getInstance().putInConfigCache("security", Map.of("ignoreJwtExpiry", true));
+            assertUnavailable(send(server, "POST", legacy(2, "tools/list"), headers));
+            Config.getInstance().putInConfigCache("security", Map.of("ignoreJwtExpiry", false));
+            assertEquals(200, send(server, "POST", legacy(2, "tools/list"), headers).statusCode());
+            assertEquals(3, builds.get());
+        } finally {
+            server.stop();
+            Config.getInstance().clearConfigCache("security");
+        }
     }
 
     @Test
