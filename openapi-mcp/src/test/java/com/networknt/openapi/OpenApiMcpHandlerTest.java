@@ -207,6 +207,7 @@ class OpenApiMcpHandlerTest {
                           "$defs": {
                             "NewPet": {
                               "type": "object",
+                              "nullable": true,
                               "required": ["name"],
                               "properties": {
                                 "name": { "type": "string" },
@@ -351,6 +352,17 @@ class OpenApiMcpHandlerTest {
                 { "jsonrpc": "2.0", "id": 7,
                   "result": { "resultType": "complete", "content": [ { "type": "text", "text": "{\\"id\\":\\"123\\",\\"name\\":\\"Rex\\"}" } ], "isError": false } }""",
                 response);
+    }
+
+    @Test
+    void nullRequiredNullableBody() throws Exception {
+        HttpResponse<String> response = send("""
+                { "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                  "params": { "name": "createPet", "arguments": { "body": null } } }""");
+        assertEquals("POST /pets", lastRequest.target());
+        assertEquals(List.of("application/json"), lastRequest.headers().get("Content-Type"));
+        assertEquals("null", lastRequest.body());
+        assertEquals(200, response.statusCode());
     }
 
     @Test

@@ -225,7 +225,8 @@ final class McpToolCaller {
         String target = target(tool, arguments, headers);
         HttpRequest.BodyPublisher body = HttpRequest.BodyPublishers.noBody();
         JsonNode bodyArgument = arguments.get("body");
-        if (tool.hasBody() && bodyArgument != null && !bodyArgument.isNull()) {
+        // OpenApiMcpHandler drops an optional null body, so a null here is a required nullable body: send JSON null.
+        if (tool.hasBody() && bodyArgument != null) {
             body = HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(bodyArgument));
             headers.put("Content-Type", List.of("application/json"));
         }

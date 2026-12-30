@@ -273,6 +273,74 @@ class McpToolFactoryTest {
         assertFalse(schema.validate(json("{'body': {'petType': 'Fish'}}")).isEmpty());
     }
 
+    @Test
+    void readOnlyThroughRefChains() {
+        OpenApiHelper spec = spec("""
+                {'paths': {'/pets': {'post': {'operationId': 'createPet', 'requestBody': {'content': {'application/json': {'schema': {
+                   'type': 'object', 'required': ['id', 'loop', 'name'],
+                   'properties': {'id': {'$ref': '#/components/schemas/Alias'}, 'loop': {'$ref': '#/components/schemas/Loop1'}, 'name': {'type': 'string'}}}}}}}}},
+                 'components': {'schemas': {
+                   'Alias': {'$ref': '#/components/schemas/Id'}, 'Id': {'type': 'integer', 'readOnly': true},
+                   'Loop1': {'$ref': '#/components/schemas/Loop2'}, 'Loop2': {'$ref': '#/components/schemas/Loop1'}}}}""");
+        McpTool tool = McpToolFactory.create(spec, List.of("/pets@post")).get(0);
+
+        assertEquals(json("['loop', 'name']"), ((JsonNode) tool.definition().get("inputSchema")).get("properties").get("body").get("required"));
+    }
+
+    @Test
+    void discriminatorMappingKeysAreReserved() {
+        // The mapping gives Cat the key Dog, so the Dog schema has no value left and cannot be selected.
+        OpenApiHelper spec = spec(discriminatorSpec("'mapping': {'Dog': '#/components/schemas/Cat'}", "string"));
+        McpTool tool = McpToolFactory.create(spec, List.of("/pets@post")).get(0);
+
+        assertEquals(json("""
+                {'oneOf': [{'required': ['kind'], 'properties': {'kind': {'enum': ['Dog']}}, 'allOf': [{'$ref': '#/$defs/Cat'}]}]}"""),
+                ((JsonNode) tool.definition().get("inputSchema")).get("properties").get("body"));
+        assertEquals(List.of(), OpenApiMcpHandler.compileInputSchema(tool).validate(json("{'body': {'kind': 'Dog'}}")));
+    }
+
+    @Test
+    void discriminatorValuesHaveThePropertyType() {
+        OpenApiHelper spec = spec(discriminatorSpec("'mapping': {'1': '#/components/schemas/Cat', '2': 'Dog'}", "integer"));
+        McpTool tool = McpToolFactory.create(spec, List.of("/pets@post")).get(0);
+
+        JsonNode branches = ((JsonNode) tool.definition().get("inputSchema")).get("properties").get("body").get("oneOf");
+        assertEquals(json("[1]"), branches.get(0).get("properties").get("kind").get("enum"));
+        assertEquals(json("[2]"), branches.get(1).get("properties").get("kind").get("enum"));
+        Schema schema = OpenApiMcpHandler.compileInputSchema(tool);
+        assertEquals(List.of(), schema.validate(json("{'body': {'kind': 2}}")));
+        assertFalse(schema.validate(json("{'body': {'kind': '2'}}")).isEmpty());
+    }
+
+    @ParameterizedTest(name = "{1}")
+    @MethodSource
+    void discriminatorsThatFailStartup(String type, String problem) {
+        OpenApiHelper spec = spec(discriminatorSpec("'mapping': {'1': '#/components/schemas/Cat'}", type));
+        ConfigException e = assertThrows(ConfigException.class, () -> McpToolFactory.create(spec, List.of("/pets@post")));
+        assertEquals("openapi-mcp cannot expose /pets@post: " + problem, e.getMessage());
+    }
+
+    static Stream<Arguments> discriminatorsThatFailStartup() {
+        return Stream.of(
+                Arguments.of("integer", "its discriminator value Dog is not a valid integer for property kind"),
+                Arguments.of("object", "its discriminator property kind has type object; only string, integer, number and boolean are supported"));
+    }
+
+    /**
+     * A spec whose createPet body is a oneOf of Cat and Dog with a discriminator on kind, which both declare
+     * through allOf a base schema.
+     */
+    private static String discriminatorSpec(String mapping, String kindType) {
+        return """
+                {'paths': {'/pets': {'post': {'operationId': 'createPet', 'requestBody': {'content': {'application/json': {'schema': {
+                   'oneOf': [{'$ref': '#/components/schemas/Cat'}, {'$ref': '#/components/schemas/Dog'}],
+                   'discriminator': {'propertyName': 'kind', %s}}}}}}}},
+                 'components': {'schemas': {
+                   'Pet': {'type': 'object', 'required': ['kind'], 'properties': {'kind': {'type': '%s'}}},
+                   'Cat': {'allOf': [{'$ref': '#/components/schemas/Pet'}]},
+                   'Dog': {'allOf': [{'$ref': '#/components/schemas/Pet'}]}}}}""".formatted(mapping, kindType);
+    }
+
     private static OpenApiHelper spec(String json) {
         return new OpenApiHelper("{'openapi': '3.0.0', 'info': {'title': 't', 'version': '1'}, ".replace('\'', '"') + json.substring(1).replace('\'', '"'));
     }

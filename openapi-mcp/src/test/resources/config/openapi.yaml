@@ -87,6 +87,7 @@ components:
   schemas:
     NewPet:
       type: object
+      nullable: true
       required: [name]
       properties:
         name: { type: string }
