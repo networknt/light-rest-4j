@@ -23,6 +23,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -302,12 +303,15 @@ final class McpToolFactory {
         }
 
         /**
-         * Rewrites the $refs of a schema and of the schemas in it. The values of {@link #DATA_KEYWORDS} and of
-         * x- extensions are data, so they are left as they are.
+         * Rewrites the $refs of a schema and of the schemas in it, after adapting each schema to a request (see
+         * {@link #dropReadOnlyRequired} and {@link #expandDiscriminator}). The values of {@link #DATA_KEYWORDS} and
+         * of x- extensions are data, so they are left as they are.
          *
          * @param schema the schema, which is changed
          */
         private void rewriteRefs(ObjectNode schema) {
+            dropReadOnlyRequired(schema);
+            expandDiscriminator(schema);
             JsonNode ref = schema.get("$ref");
             if (ref != null && ref.isString()) schema.put("$ref", defsRef(ref.stringValue()));
             for (Map.Entry<String, JsonNode> field : schema.properties()) {
@@ -319,6 +323,64 @@ final class McpToolFactory {
                     rewriteRefsIn(field.getValue());
                 }
             }
+        }
+
+        /**
+         * Removes readOnly properties from a schema's required list: OpenAPI 3.0 applies required to them only in
+         * responses, and tool arguments are a request. The required list is removed if nothing is left in it.
+         *
+         * @param schema the schema as written, which is changed
+         */
+        private void dropReadOnlyRequired(ObjectNode schema) {
+            if (!(schema.get("required") instanceof ArrayNode required)) return;
+            JsonNode properties = schema.path("properties");
+            for (int i = required.size() - 1; i >= 0; i--) {
+                JsonNode property = properties.path(required.get(i).stringValue(""));
+                // A $ref's siblings are ignored in OpenAPI 3.0, so readOnly is read from the referenced schema.
+                String ref = property.path("$ref").stringValue("");
+                if (ref.startsWith(SCHEMA_REF)) property = schemas.path(ref.substring(SCHEMA_REF.length()));
+                if (property.path("readOnly").asBoolean(false)) required.remove(i);
+            }
+            if (required.isEmpty()) schema.remove("required");
+        }
+
+        /**
+         * Expands a oneOf or anyOf with a discriminator into a oneOf whose branches each require the discriminator
+         * property to have one of that branch's values, so that the branch is selected by the discriminator, as in
+         * OpenAPI, even when the subschemas overlap. A subschema's values are its mapping keys or, if it has none,
+         * its schema name, so that the model is offered only the values the backend maps. The discriminator is
+         * removed, since the branches express it. A discriminator that is not next to a oneOf or anyOf of component
+         * schema $refs (e.g. on a base schema) is left as it is.
+         *
+         * @param schema the schema as written, which is changed
+         */
+        private void expandDiscriminator(ObjectNode schema) {
+            String keyword = schema.has("oneOf") ? "oneOf" : "anyOf";
+            String property = schema.path("discriminator").path("propertyName").stringValue(null);
+            if (property == null || !schema.path(keyword).isArray()) return;
+            Map<String, Set<String>> values = new LinkedHashMap<>(); // by $ref
+            for (JsonNode option : schema.get(keyword)) {
+                String ref = option.path("$ref").stringValue("");
+                if (!ref.startsWith(SCHEMA_REF)) return;
+                values.put(ref, new LinkedHashSet<>());
+            }
+            for (Map.Entry<String, JsonNode> mapping : schema.get("discriminator").path("mapping").properties()) {
+                // A mapping value is a $ref or a schema name.
+                String target = mapping.getValue().stringValue("");
+                Set<String> refValues = values.get(target.startsWith("#") ? target : SCHEMA_REF + target);
+                if (refValues != null) refValues.add(mapping.getKey());
+            }
+            ArrayNode branches = JsonNodeFactory.instance.arrayNode();
+            values.forEach((ref, names) -> {
+                if (names.isEmpty()) names.add(ref.substring(SCHEMA_REF.length()));
+                ObjectNode branch = branches.addObject();
+                branch.putArray("required").add(property);
+                ArrayNode allowed = branch.putObject("properties").putObject(property).putArray("enum");
+                names.forEach(allowed::add);
+                branch.putArray("allOf").addObject().put("$ref", ref);
+            });
+            schema.remove(List.of(keyword, "discriminator"));
+            schema.set("oneOf", branches);
         }
 
         /**

@@ -324,7 +324,44 @@ class OpenApiMcpHandlerTest {
         assertNull(lastRequest, "the backend is called");
         assertResponse(200, """
                 { "jsonrpc": "2.0", "id": 7,
-                  "result": { "resultType": "complete", "content": [ { "type": "text", "text": "Missing required path parameter: petId" } ], "isError": true } }""",
+                  "result": { "resultType": "complete", "content": [ { "type": "text", "text": "Invalid arguments: $: required property 'petId' not found" } ], "isError": true } }""",
+                response);
+    }
+
+    @Test
+    void invalidBodyArgument() throws Exception {
+        HttpResponse<String> response = send("""
+                { "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                  "params": { "name": "createPet", "arguments": { "body": { "price": "cheap", "owner": { "name": 1 } } } } }""");
+        assertNull(lastRequest, "the backend is called");
+        assertResponse(200, """
+                { "jsonrpc": "2.0", "id": 7,
+                  "result": { "resultType": "complete", "content": [ { "type": "text", "text": "Invalid arguments: $.body.price: string found, number expected; $.body.owner.name: integer found, string expected; $.body: required property 'name' not found" } ], "isError": true } }""",
+                response);
+    }
+
+    @Test
+    void nullOptionalArguments() throws Exception {
+        HttpResponse<String> response = send("""
+                { "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                  "params": { "name": "getPet", "arguments": { "petId": "123", "fields": null, "X-Locale": null } } }""");
+        assertEquals("GET /pets/123", lastRequest.target());
+        assertFalse(lastRequest.headers().containsKey("X-Locale"));
+        assertResponse(200, """
+                { "jsonrpc": "2.0", "id": 7,
+                  "result": { "resultType": "complete", "content": [ { "type": "text", "text": "{\\"id\\":\\"123\\",\\"name\\":\\"Rex\\"}" } ], "isError": false } }""",
+                response);
+    }
+
+    @Test
+    void nullRequiredArgument() throws Exception {
+        HttpResponse<String> response = send("""
+                { "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                  "params": { "name": "getPet", "arguments": { "petId": null } } }""");
+        assertNull(lastRequest, "the backend is called");
+        assertResponse(200, """
+                { "jsonrpc": "2.0", "id": 7,
+                  "result": { "resultType": "complete", "content": [ { "type": "text", "text": "Invalid arguments: $.petId: null found, string expected" } ], "isError": true } }""",
                 response);
     }
 

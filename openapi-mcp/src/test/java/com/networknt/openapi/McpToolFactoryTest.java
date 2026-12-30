@@ -16,6 +16,7 @@
 package com.networknt.openapi;
 
 import com.networknt.config.ConfigException;
+import com.networknt.schema.Schema;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -220,6 +222,55 @@ class McpToolFactoryTest {
         ConfigException e = assertThrows(ConfigException.class, () -> McpToolFactory.create(spec, List.of("/pets@post")));
         assertEquals("openapi-mcp cannot expose /pets@post: its schema $ref " + ref
                 + " is not a reference to a component schema (#/components/schemas/<name>)", e.getMessage());
+    }
+
+    @Test
+    void readOnlyPropertiesAreNotRequired() {
+        OpenApiHelper spec = spec("""
+                {'paths': {'/pets': {'post': {'operationId': 'createPet', 'requestBody': {'required': true, 'content': {'application/json': {'schema': {
+                   '$ref': '#/components/schemas/Pet'}}}}}}},
+                 'components': {'schemas': {
+                   'Pet': {'type': 'object', 'required': ['id', 'name', 'owner'], 'properties': {
+                     'id': {'type': 'integer', 'readOnly': true}, 'name': {'type': 'string'}, 'tag': {'type': 'string', 'format': 'uuid'}, 'owner': {'$ref': '#/components/schemas/Owner'}}},
+                   'Owner': {'type': 'object', 'readOnly': true, 'required': ['id'], 'properties': {'id': {'type': 'integer', 'readOnly': true}}}}}}""");
+        McpTool tool = McpToolFactory.create(spec, List.of("/pets@post")).get(0);
+
+        JsonNode defs = ((JsonNode) tool.definition().get("inputSchema")).get("$defs");
+        assertEquals(json("['name']"), defs.get("Pet").get("required"));
+        assertFalse(defs.get("Owner").has("required"));
+        Schema schema = OpenApiMcpHandler.compileInputSchema(tool);
+        assertEquals(List.of(), schema.validate(json("{'body': {'name': 'Rex'}}")));
+        assertEquals(List.of(), schema.validate(json("{'body': {'id': 1, 'name': 'Rex', 'owner': {}}}")));
+        // format is not checked, as on the REST path.
+        assertEquals(List.of(), schema.validate(json("{'body': {'name': 'Rex', 'tag': 'not-a-uuid'}}")));
+    }
+
+    @Test
+    void discriminatorSelectsTheBranch() {
+        OpenApiHelper spec = spec("""
+                {'paths': {'/pets': {'post': {'operationId': 'createPet', 'requestBody': {'content': {'application/json': {'schema': {
+                   'oneOf': [{'$ref': '#/components/schemas/Cat'}, {'$ref': '#/components/schemas/Dog'}],
+                   'discriminator': {'propertyName': 'petType', 'mapping': {'cat': '#/components/schemas/Cat', 'kitty': 'Cat'}}}}}}}}},
+                 'components': {'schemas': {
+                   'Pet': {'type': 'object', 'required': ['petType'], 'properties': {'petType': {'type': 'string'}}},
+                   'Cat': {'allOf': [{'$ref': '#/components/schemas/Pet'}, {'type': 'object', 'properties': {'meow': {'type': 'boolean'}}}]},
+                   'Dog': {'allOf': [{'$ref': '#/components/schemas/Pet'}, {'type': 'object', 'properties': {'bark': {'type': 'boolean'}}}]}}}}""");
+        McpTool tool = McpToolFactory.create(spec, List.of("/pets@post")).get(0);
+
+        assertEquals(json("""
+                {'oneOf': [
+                  {'required': ['petType'], 'properties': {'petType': {'enum': ['cat', 'kitty']}}, 'allOf': [{'$ref': '#/$defs/Cat'}]},
+                  {'required': ['petType'], 'properties': {'petType': {'enum': ['Dog']}}, 'allOf': [{'$ref': '#/$defs/Dog'}]}]}"""),
+                ((JsonNode) tool.definition().get("inputSchema")).get("properties").get("body"));
+        Schema schema = OpenApiMcpHandler.compileInputSchema(tool);
+        // Cat and Dog overlap, so without the discriminator a body that is valid for both would fail the oneOf.
+        assertEquals(List.of(), schema.validate(json("{'body': {'petType': 'cat'}}")));
+        assertEquals(List.of(), schema.validate(json("{'body': {'petType': 'Dog', 'bark': true}}")));
+        // Valid for Dog, but petType selects Cat.
+        assertFalse(schema.validate(json("{'body': {'petType': 'cat', 'meow': 'x'}}")).isEmpty());
+        // Cat has mapping keys, so its schema name is not a value.
+        assertFalse(schema.validate(json("{'body': {'petType': 'Cat'}}")).isEmpty());
+        assertFalse(schema.validate(json("{'body': {'petType': 'Fish'}}")).isEmpty());
     }
 
     private static OpenApiHelper spec(String json) {

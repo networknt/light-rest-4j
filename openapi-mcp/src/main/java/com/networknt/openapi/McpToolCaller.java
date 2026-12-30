@@ -451,7 +451,7 @@ final class McpToolCaller {
      * @param content the content items
      * @return the tool result
      */
-    private static Map<String, Object> result(boolean isError, List<Map<String, Object>> content) {
+    static Map<String, Object> result(boolean isError, List<Map<String, Object>> content) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("content", content);
         result.put("isError", isError);
@@ -464,7 +464,7 @@ final class McpToolCaller {
      * @param text the text
      * @return the content item
      */
-    private static Map<String, Object> text(String text) {
+    static Map<String, Object> text(String text) {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("type", "text");
         item.put("text", text);

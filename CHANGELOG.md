@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Before upgrading**, check that MCP clients send `tools/call` arguments that match each tool's `inputSchema`. openapi-mcp now validates arguments against the schema before calling the backend, using the OpenAPI 3.0 schema rules. For example, `"limit": "2"` for an integer parameter or a missing required `body` was previously passed to the backend. It now returns a tool result with `isError: true` that lists each error by JSON path. The backend is not called. `format` is not checked, as on the REST path. Top-level optional arguments sent as `null` are still treated as absent, but a `null` inside `body` must be allowed by the schema (`nullable`). `tools/list` input schemas change in two ways: `readOnly` properties are no longer `required`, and a `oneOf` or `anyOf` with a `discriminator` lists, in each branch, the discriminator values that select it: its `mapping` keys or, if it has none, its schema name. A spec whose input schema cannot be compiled now fails startup. See [openapi-mcp](openapi-mcp/README.md).
+
 - With body handling and validation enabled, empty requests to operations with `requestBody.required: true` now return HTTP 400 (`ERR11014`), including requests with a non-JSON or missing Content-Type. See [#144](https://github.com/networknt/light-rest-4j/issues/144).
 
 - MCP tool input schemas now list a header once when its operation and path declarations differ only in case. Use the operation's spelling, schema and required flag. See [#479](https://github.com/networknt/light-rest-4j/issues/479).
