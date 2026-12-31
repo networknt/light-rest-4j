@@ -1,9 +1,18 @@
 package com.networknt.openapi;
 
 import com.networknt.config.Config;
+import com.networknt.config.ConfigException;
 import com.networknt.handler.LightHttpHandler;
 import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.oas.model.Info;
+import com.networknt.schema.Error;
+import com.networknt.schema.Schema;
+import com.networknt.schema.SchemaRegistry;
+import com.networknt.schema.SchemaRegistryConfig;
+import com.networknt.schema.dialect.Dialect;
+import com.networknt.schema.dialect.Dialects;
+import com.networknt.schema.keyword.NonValidationKeyword;
+import com.networknt.schema.path.PathType;
 import com.networknt.utility.Constants;
 import com.networknt.utility.StringUtils;
 import io.undertow.io.Receiver;
@@ -21,6 +30,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.util.HashMap;
@@ -29,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
 
 /**
  * Exposes the endpoints of an OpenAPI specification as MCP tools, over the Streamable HTTP transport. A tools/call
@@ -66,8 +77,26 @@ public class OpenApiMcpHandler implements LightHttpHandler {
             .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
             .build();
 
+    // The input schemas are OpenAPI 3.0 schemas as written in the spec, so they are compiled with its dialect.
+    // $defs only holds the component schemas that $refs point to, and minimum and maximum read OpenAPI 3.0's
+    // boolean exclusiveMinimum and exclusiveMaximum themselves. McpToolFactory expresses a discriminator next
+    // to a oneOf or anyOf in JSON Schema; one left elsewhere (e.g. on a base schema) is not checked, because its
+    // mapping still points to #/components/schemas. None of them is a validation keyword. minimum and maximum
+    // are replaced, so that numbers outside the long range are compared (see DecimalBoundKeyword).
+    private static final Dialect DIALECT = Dialect.builder(Dialects.getOpenApi30())
+            .keywords(List.of(new NonValidationKeyword("$defs"), new NonValidationKeyword("exclusiveMinimum"),
+                    new NonValidationKeyword("exclusiveMaximum"), new NonValidationKeyword("discriminator"),
+                    DecimalBoundKeyword.MINIMUM, DecimalBoundKeyword.MAXIMUM))
+            .build();
+    // format is not checked, as on the REST path (openapi-validator's SchemaValidator).
+    private static final SchemaRegistry SCHEMA_REGISTRY = SchemaRegistry.withDefaultDialect(DIALECT,
+            builder -> builder.schemaRegistryConfig(SchemaRegistryConfig.builder()
+                    .pathType(PathType.JSON_PATH).formatAssertionsEnabled(false).build()));
+
     // The exposed tools by name, in the order of the endpoints setting.
     private final Map<String, McpTool> tools = new LinkedHashMap<>();
+    // The compiled inputSchema of each tool by name, that tools/call arguments are validated against.
+    private final Map<String, Schema> inputSchemas = new HashMap<>();
     // The server/discover and initialize serverInfo: the spec's info.title and info.version.
     private final Map<String, String> serverInfo;
     private final McpToolCaller caller;
@@ -89,13 +118,33 @@ public class OpenApiMcpHandler implements LightHttpHandler {
         OpenApiMcpConfig config = OpenApiMcpConfig.load();
         String downstreamHost = StringUtils.stripEnd(config.getDownstreamHost(), "/");
         OpenApiHelper helper = loadSpec();
-        for (McpTool tool : McpToolFactory.create(helper, config.getEndpoints())) tools.put(tool.name(), tool);
+        for (McpTool tool : McpToolFactory.create(helper, config.getEndpoints())) {
+            tools.put(tool.name(), tool);
+            inputSchemas.put(tool.name(), compileInputSchema(tool));
+        }
         caller = new McpToolCaller(downstreamHost, config.getMaxResponseBodySize(), MAPPER);
 
         Info info = helper.openApi3.getInfo();
         serverInfo = Map.of("name", Objects.requireNonNullElse(info.getTitle(), ""),
                 "version", Objects.requireNonNullElse(info.getVersion(), ""));
         logger.info("OpenApiMcpHandler exposes {} to {} as MCP tools {}", config.getEndpoints(), downstreamHost, tools.keySet());
+    }
+
+    /**
+     * Compiles a tool's inputSchema, so that tools/call arguments can be validated against it.
+     *
+     * @param tool the tool
+     * @return the compiled schema
+     * @throws ConfigException if the inputSchema cannot be compiled
+     */
+    static Schema compileInputSchema(McpTool tool) {
+        try {
+            Schema schema = SCHEMA_REGISTRY.getSchema((JsonNode) tool.definition().get("inputSchema"));
+            schema.initializeValidators();
+            return schema;
+        } catch (RuntimeException e) {
+            throw new ConfigException("openapi-mcp cannot expose " + tool.endpoint() + ": its input schema is invalid: " + e.getMessage());
+        }
     }
 
     /**
@@ -349,8 +398,9 @@ public class OpenApiMcpHandler implements LightHttpHandler {
     /**
      * Answers a tools/call request by calling the backend for the tool. The tool name must be a string, and in
      * 2026-07-28 the Mcp-Name header must match it. The tool must exist, and the arguments, if present, must be an
-     * object. The tool name and its endpoint are added to the exchange's audit info, so that AuditHandler can record
-     * them as it records the endpoint of a REST call.
+     * object. The arguments are validated against the tool's inputSchema before the backend is called; invalid
+     * arguments are answered with a tool result with isError true. The tool name and its endpoint are added to the
+     * exchange's audit info, so that AuditHandler can record them as it records the endpoint of a REST call.
      *
      * @param exchange the MCP request, whose headers are forwarded to the backend
      * @param id       the JSON-RPC request id
@@ -371,15 +421,50 @@ public class OpenApiMcpHandler implements LightHttpHandler {
         if (!arguments.isMissingNode() && !arguments.isObject()) {
             return done(error(200, id, -32602, "Invalid params: arguments must be an object"));
         }
-        return caller.call(tool, arguments, exchange).thenApply(toolResult -> {
-            Map<String, Object> result = new LinkedHashMap<>();
-            if (modern) result.put("resultType", "complete");
-            result.putAll(toolResult);
-            return result(id, result);
-        }).exceptionally(e -> {
+        // Invalid arguments are a tool execution error, as MCP requires, so that the model can correct them.
+        ObjectNode checked = withoutNullOptionals(tool, arguments);
+        List<Error> errors = inputSchemas.get(name).validate(checked);
+        if (!errors.isEmpty()) {
+            String text = "Invalid arguments: " + errors.stream().map(Error::toString).distinct().collect(Collectors.joining("; "));
+            return done(toolResult(id, McpToolCaller.result(true, List.of(McpToolCaller.text(text))), modern));
+        }
+        return caller.call(tool, checked, exchange).thenApply(toolResult -> toolResult(id, toolResult, modern)).exceptionally(e -> {
             logger.error("openapi-mcp failed to answer tools/call {}", name, e);
             return error(500, id, -32603, "Internal error");
         });
+    }
+
+    /**
+     * The arguments without the optional ones that are null. Some clients (e.g. OpenAI's strict function calling)
+     * send null for every optional argument they leave out, and McpToolCaller treats a null argument as absent.
+     *
+     * @param tool      the tool
+     * @param arguments the arguments object, or a missing node if there are none
+     * @return the arguments, without the null optional ones
+     */
+    private static ObjectNode withoutNullOptionals(McpTool tool, JsonNode arguments) {
+        JsonNode required = ((JsonNode) tool.definition().get("inputSchema")).path("required");
+        ObjectNode checked = MAPPER.createObjectNode();
+        for (Map.Entry<String, JsonNode> argument : arguments.properties()) {
+            boolean isRequired = required.valueStream().anyMatch(r -> r.stringValue("").equals(argument.getKey()));
+            if (!argument.getValue().isNull() || isRequired) checked.set(argument.getKey(), argument.getValue());
+        }
+        return checked;
+    }
+
+    /**
+     * A 200 reply with a tool result, which in 2026-07-28 has resultType complete.
+     *
+     * @param id         the JSON-RPC request id
+     * @param toolResult the tool result
+     * @param modern     whether the request is 2026-07-28
+     * @return the reply
+     */
+    private static Reply toolResult(JsonNode id, Map<String, Object> toolResult, boolean modern) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (modern) result.put("resultType", "complete");
+        result.putAll(toolResult);
+        return result(id, result);
     }
 
     /**

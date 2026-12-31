@@ -15,6 +15,7 @@ import com.networknt.oas.model.impl.OpenApi3Impl;
 import com.networknt.oas.model.impl.ParameterImpl;
 import com.networknt.oas.model.impl.RequestBodyImpl;
 import com.networknt.utility.StringUtils;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -22,11 +23,18 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -36,6 +44,7 @@ import java.util.regex.Pattern;
  */
 final class McpToolFactory {
     private static final String SCHEMA_REF = "#/components/schemas/";
+    private static final String DEFS_REF = "#/$defs/";
     private static final Set<String> LOCATIONS = Set.of("path", "query", "header");
     private static final Set<String> RESERVED_PARAMETER_NAMES = Set.of("body");
     // Header parameters that are left out of the tools, in lowercase: the ones OpenAPI says SHALL be ignored, and the
@@ -302,12 +311,15 @@ final class McpToolFactory {
         }
 
         /**
-         * Rewrites the $refs of a schema and of the schemas in it. The values of {@link #DATA_KEYWORDS} and of
-         * x- extensions are data, so they are left as they are.
+         * Rewrites the $refs of a schema and of the schemas in it, after adapting each schema to a request (see
+         * {@link #dropReadOnlyRequired} and {@link #expandDiscriminator}). The values of {@link #DATA_KEYWORDS} and
+         * of x- extensions are data, so they are left as they are.
          *
          * @param schema the schema, which is changed
          */
         private void rewriteRefs(ObjectNode schema) {
+            dropReadOnlyRequired(schema);
+            expandDiscriminator(schema);
             JsonNode ref = schema.get("$ref");
             if (ref != null && ref.isString()) schema.put("$ref", defsRef(ref.stringValue()));
             for (Map.Entry<String, JsonNode> field : schema.properties()) {
@@ -319,6 +331,171 @@ final class McpToolFactory {
                     rewriteRefsIn(field.getValue());
                 }
             }
+        }
+
+        /**
+         * Removes readOnly properties from a schema's required list: OpenAPI 3.0 applies required to them only in
+         * responses, and tool arguments are a request. The required list is removed if nothing is left in it.
+         *
+         * @param schema the schema as written, which is changed
+         */
+        private void dropReadOnlyRequired(ObjectNode schema) {
+            if (!(schema.get("required") instanceof ArrayNode required)) return;
+            JsonNode properties = schema.path("properties");
+            for (int i = required.size() - 1; i >= 0; i--) {
+                JsonNode property = properties.path(required.get(i).stringValue(""));
+                if (find(property, s -> s.path("readOnly").asBoolean(false) ? Boolean.TRUE : null) != null)
+                    required.remove(i);
+            }
+            if (required.isEmpty()) schema.remove("required");
+        }
+
+        /**
+         * The first non-null result of a function applied to a schema and then, in order, to each schema in its
+         * allOf, following component schema $refs. A $ref's siblings are ignored in OpenAPI 3.0, and a schema is the
+         * combination of its allOf schemas, so a keyword found in any of them applies to it.
+         *
+         * @param schema   the schema, as written in the spec
+         * @param function the function, which returns null if the schema does not have what is looked for
+         * @param <T>      the result type
+         * @return the result, or null if no schema has it
+         */
+        private <T> T find(JsonNode schema, Function<JsonNode, T> function) {
+            return find(schema, function, Collections.newSetFromMap(new IdentityHashMap<>()));
+        }
+
+        private <T> T find(JsonNode schema, Function<JsonNode, T> function, Set<JsonNode> visited) {
+            schema = resolve(schema);
+            if (!visited.add(schema)) return null;
+            T result = function.apply(schema);
+            for (JsonNode part : schema.path("allOf").values()) {
+                if (result != null) break;
+                result = find(part, function, visited);
+            }
+            return result;
+        }
+
+        /**
+         * A schema with its chain of component schema $refs followed, as written in the spec.
+         *
+         * @param schema the schema
+         * @return the schema the chain ends at, or the last one before a $ref that repeats
+         */
+        private JsonNode resolve(JsonNode schema) {
+            Set<String> visited = new HashSet<>();
+            String ref = schema.path("$ref").stringValue("");
+            while (ref.startsWith(SCHEMA_REF) && visited.add(ref)) {
+                JsonNode target = schemas.path(ref.substring(SCHEMA_REF.length()));
+                if (target.isMissingNode()) break;
+                schema = target;
+                ref = schema.path("$ref").stringValue("");
+            }
+            return schema;
+        }
+
+        /**
+         * Expands a oneOf or anyOf with a discriminator into a oneOf whose branches each require the discriminator
+         * property to have one of that branch's values, so that the branch is selected by the discriminator, as in
+         * OpenAPI, even when the subschemas overlap. A subschema's values are its mapping keys or, if it has none,
+         * its schema name unless that is a mapping key of another subschema, so that the model is offered only the
+         * values the backend maps; a subschema left without values cannot be selected and is left out. The values
+         * have the discriminator property's declared type (string if none is declared). Each branch requires an
+         * object, so that a value without the discriminator property cannot match a subschema with no type. The
+         * discriminator is removed, since the branches express it. A discriminator that is not next to a oneOf or
+         * anyOf of component schema $refs (e.g. on a base schema) is left as it is.
+         *
+         * @param schema the schema as written, which is changed
+         * @throws ConfigException if the discriminator property is not a string, integer, number or boolean, a
+         *                         value is not of its type, or two subschemas have equal values (e.g. 1 and 1.0)
+         */
+        private void expandDiscriminator(ObjectNode schema) {
+            String keyword = schema.has("oneOf") ? "oneOf" : "anyOf";
+            String property = schema.path("discriminator").path("propertyName").stringValue(null);
+            if (property == null || !schema.path(keyword).isArray()) return;
+            Map<String, Set<String>> values = new LinkedHashMap<>(); // by $ref
+            for (JsonNode option : schema.get(keyword)) {
+                String ref = option.path("$ref").stringValue("");
+                if (!ref.startsWith(SCHEMA_REF)) return;
+                values.put(ref, new LinkedHashSet<>());
+            }
+            Set<String> mappingKeys = new HashSet<>();
+            for (Map.Entry<String, JsonNode> mapping : schema.get("discriminator").path("mapping").properties()) {
+                mappingKeys.add(mapping.getKey());
+                // A mapping value is a $ref or a schema name.
+                String target = mapping.getValue().stringValue("");
+                Set<String> refValues = values.get(target.startsWith("#") ? target : SCHEMA_REF + target);
+                if (refValues != null) refValues.add(mapping.getKey());
+            }
+            ArrayNode branches = JsonNodeFactory.instance.arrayNode();
+            Map<String, String> nameByValue = new HashMap<>(); // the subschema name of each value, as compared
+            for (Map.Entry<String, Set<String>> entry : values.entrySet()) {
+                String ref = entry.getKey();
+                String name = ref.substring(SCHEMA_REF.length());
+                Set<String> names = entry.getValue();
+                if (names.isEmpty() && !mappingKeys.contains(name)) names.add(name);
+                if (names.isEmpty()) continue;
+                String type = declaredType(schemas.path(name), property);
+                if (type == null) type = declaredType(schema, property);
+                ObjectNode branch = branches.addObject().put("type", "object");
+                branch.putArray("required").add(property);
+                ArrayNode allowed = branch.putObject("properties").putObject(property).putArray("enum");
+                for (String value : names) {
+                    JsonNode node = discriminatorValue(property, type, value);
+                    // Numbers are equal in an enum if their values are, e.g. 1 and 1.0.
+                    String compared = node.isNumber() ? node.decimalValue().stripTrailingZeros().toString() : node.toString();
+                    String other = nameByValue.putIfAbsent(compared, name);
+                    if (other == null) allowed.add(node);
+                    else if (!other.equals(name)) throw error(endpoint, "its discriminator value " + value + " for "
+                            + name + " equals a value for " + other + ", so it cannot select one of them");
+                }
+                branch.putArray("allOf").addObject().put("$ref", ref);
+            }
+            if (branches.isEmpty()) return;
+            schema.remove(List.of(keyword, "discriminator"));
+            schema.set("oneOf", branches);
+        }
+
+        /**
+         * The declared type of a property of a schema, found through allOf and component schema $refs, both in the
+         * schema and in the property's own schema.
+         *
+         * @param schema   the schema, as written in the spec
+         * @param property the property name
+         * @return the type, or null if none is declared
+         */
+        private String declaredType(JsonNode schema, String property) {
+            return find(schema, s -> find(s.path("properties").path(property), p -> p.path("type").stringValue(null)));
+        }
+
+        /**
+         * A discriminator value as a JSON value of the discriminator property's type.
+         *
+         * @param property the discriminator property
+         * @param type     its declared type, or null for string
+         * @param value    the value, a mapping key or schema name
+         * @return the value
+         * @throws ConfigException if the type is not supported, or the value is not of the type
+         */
+        private JsonNode discriminatorValue(String property, String type, String value) {
+            if (type == null || type.equals("string")) return JsonNodeFactory.instance.stringNode(value);
+            if (!Set.of("integer", "number", "boolean").contains(type)) {
+                throw error(endpoint, "its discriminator property " + property + " has type " + type
+                        + "; only string, integer, number and boolean are supported");
+            }
+            // Parsed as tools/call arguments are, so that the value equals an argument with the same JSON text.
+            JsonNode parsed;
+            try {
+                parsed = OpenApiMcpHandler.MAPPER.readTree(value);
+            } catch (JacksonException e) {
+                parsed = null;
+            }
+            boolean valid = parsed != null && switch (type) {
+                case "integer" -> parsed.isIntegralNumber();
+                case "number" -> parsed.isNumber();
+                default -> parsed.isBoolean();
+            };
+            if (!valid) throw error(endpoint, "its discriminator value " + value + " is not a valid " + type + " for property " + property);
+            return parsed;
         }
 
         /**
@@ -347,7 +524,7 @@ final class McpToolFactory {
                 toolDefs.putNull(name); // stops recursive schemas from being copied again
                 toolDefs.set(name, copy(schemas.get(name)));
             }
-            return "#/$defs/" + name;
+            return DEFS_REF + name;
         }
 
         /**
@@ -365,8 +542,50 @@ final class McpToolFactory {
                 inputSchema.set("required", toolRequiredFields);
             if (!toolDefs.isEmpty())
                 inputSchema.set("$defs", toolDefs);
+            sameValueCycleCheck();
             toolDefinition.put("inputSchema", inputSchema);
             return new McpTool(toolName, openapiMethod.toUpperCase(Locale.ROOT), openapiPath, toolParameters, hasBody, toolDefinition, scopes);
+        }
+
+        /**
+         * Checks that no $defs schema leads back to itself through $refs and the allOf, anyOf, oneOf and not
+         * keywords alone. These apply to the same value, so validating it would recurse without end. A schema may
+         * refer to itself through a property or an array item, which applies to a smaller value.
+         *
+         * @throws ConfigException if a schema leads back to itself without a property or array item in between
+         */
+        private void sameValueCycleCheck() {
+            Set<String> checked = new HashSet<>();
+            for (String name : toolDefs.propertyNames()) sameValueCycleCheck(name, new ArrayList<>(), checked);
+        }
+
+        private void sameValueCycleCheck(String name, List<String> path, Set<String> checked) {
+            if (path.contains(name)) {
+                List<String> cycle = new ArrayList<>(path.subList(path.indexOf(name), path.size()));
+                cycle.add(name);
+                throw error(endpoint, "its schema " + name + " refers to itself through " + String.join(" -> ", cycle)
+                        + " without a property or array item in between");
+            }
+            if (!checked.add(name)) return;
+            path.add(name);
+            sameValueRefs(toolDefs.get(name), next -> sameValueCycleCheck(next, path, checked));
+            path.remove(path.size() - 1);
+        }
+
+        /**
+         * Calls an action with the $defs name of each $ref that applies to the same value as a schema: its own $ref,
+         * and those in its allOf, anyOf, oneOf and not schemas.
+         *
+         * @param schema the schema, with its $refs rewritten to #/$defs/X
+         * @param action the action
+         */
+        private static void sameValueRefs(JsonNode schema, Consumer<String> action) {
+            String ref = schema.path("$ref").stringValue("");
+            if (ref.startsWith(DEFS_REF)) action.accept(ref.substring(DEFS_REF.length()));
+            for (String keyword : List.of("allOf", "anyOf", "oneOf")) {
+                for (JsonNode part : schema.path(keyword).values()) sameValueRefs(part, action);
+            }
+            if (schema.has("not")) sameValueRefs(schema.get("not"), action);
         }
     }
 
