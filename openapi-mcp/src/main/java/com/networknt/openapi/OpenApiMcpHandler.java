@@ -81,10 +81,12 @@ public class OpenApiMcpHandler implements LightHttpHandler {
     // $defs only holds the component schemas that $refs point to, and minimum and maximum read OpenAPI 3.0's
     // boolean exclusiveMinimum and exclusiveMaximum themselves. McpToolFactory expresses a discriminator next
     // to a oneOf or anyOf in JSON Schema; one left elsewhere (e.g. on a base schema) is not checked, because its
-    // mapping still points to #/components/schemas. None of them is a validation keyword.
+    // mapping still points to #/components/schemas. None of them is a validation keyword. minimum and maximum
+    // are replaced, so that numbers outside the long range are compared (see DecimalBoundKeyword).
     private static final Dialect DIALECT = Dialect.builder(Dialects.getOpenApi30())
             .keywords(List.of(new NonValidationKeyword("$defs"), new NonValidationKeyword("exclusiveMinimum"),
-                    new NonValidationKeyword("exclusiveMaximum"), new NonValidationKeyword("discriminator")))
+                    new NonValidationKeyword("exclusiveMaximum"), new NonValidationKeyword("discriminator"),
+                    DecimalBoundKeyword.MINIMUM, DecimalBoundKeyword.MAXIMUM))
             .build();
     // format is not checked, as on the REST path (openapi-validator's SchemaValidator).
     private static final SchemaRegistry SCHEMA_REGISTRY = SchemaRegistry.withDefaultDialect(DIALECT,
